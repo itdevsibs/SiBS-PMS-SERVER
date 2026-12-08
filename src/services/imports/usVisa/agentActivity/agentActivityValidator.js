@@ -122,3 +122,13 @@ export function validateCanonicalAgentActivityRow(row = {}, grain = "AGENT_ACTIV
     errors: issues,
   };
 }
+
+// A range-resolution error explains why canonical production_date/start_at are
+// absent. Keep unrelated validation issues and never mark the row valid.
+export function agentActivityValidationErrors(row, grain, conversionErrors = []) {
+  const {errors} = validateCanonicalAgentActivityRow(row, grain);
+  const rangeFailed = grain === "AGENT_LOGIN_SESSION" && ["FUSECOM", "FUSENET"].includes(row.source_system?.toUpperCase()) &&
+    conversionErrors.some(error => /^LOGIN_(?:RANGE|SESSION)_/.test(error.errorCode || ""));
+  return rangeFailed ? errors.filter(error => !(error.errorCode === "MISSING_REQUIRED_VALUE" &&
+    ["production_date", "start_at"].includes(error.fieldName))) : errors;
+}

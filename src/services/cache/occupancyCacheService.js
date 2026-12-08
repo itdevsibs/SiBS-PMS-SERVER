@@ -3,6 +3,7 @@ const DEFAULT_MAX_ENTRIES = 250;
 
 const cache = new Map();
 const inFlight = new Map();
+let generation = 0;
 
 function normalizePositiveInteger(value, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   const parsed = Number(value);
@@ -88,10 +89,11 @@ export async function getOrCreateOccupancyCacheEntry({
   }
 
   const ttlMs = getOccupancyCacheTtlMs();
+  const loadGeneration = generation;
   const loadPromise = Promise.resolve()
     .then(loader)
     .then((value) => {
-      if (shouldCache(value)) {
+      if (loadGeneration === generation && shouldCache(value)) {
         const createdAt = Date.now();
         cache.set(key, {
           value,
@@ -103,7 +105,7 @@ export async function getOrCreateOccupancyCacheEntry({
       return value;
     })
     .finally(() => {
-      inFlight.delete(key);
+      if (inFlight.get(key) === loadPromise) inFlight.delete(key);
     });
 
   inFlight.set(key, loadPromise);
@@ -117,7 +119,9 @@ export async function getOrCreateOccupancyCacheEntry({
 }
 
 export function clearOccupancyCache() {
+  generation += 1;
   cache.clear();
+  inFlight.clear();
 }
 
 export function getOccupancyCacheStats() {

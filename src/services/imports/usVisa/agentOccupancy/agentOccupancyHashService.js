@@ -79,7 +79,8 @@ export function buildAgentOccupancyIdentityParts(row = {}) {
   if (row.data_grain === "AGENT_OCCUPANCY_PERIOD") {
     return [
       normalize(row.source_system),
-      normalize(taskOrderId),
+      // HeroDash period business identity must not change with roster corrections.
+      normalize(row.source_system === "HERODASH" ? null : taskOrderId),
       normalize(row.data_grain),
       normalize(row.source_file_hash),
       normalize(sourceAgentKey),

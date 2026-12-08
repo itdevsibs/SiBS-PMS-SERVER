@@ -1,6 +1,7 @@
 // Processes centralized US Visa Agent Occupancy workbooks through raw audit and canonical storage.
 import {
   findAgentOccupancyByIdentityHashes,
+  findHeroDashDailyCoverage,
   insertAgentOccupancyRowsWithDuplicateProtection,
 } from "../../../../repositories/usVisa/occupancy/usVisaAgentOccupancyRepository.js";
 import {
@@ -37,6 +38,7 @@ import {
   buildOccupancyEmployeeMetadataIndex,
   buildOccupancyScopeIndex,
 } from "./agentOccupancyScopeService.js";
+import { manilaDateKey, guardHeroDashDailyCoverage, deriveHeroDashProductionDate } from "./heroDashOccupancyImportPolicy.js";
 import { validateCanonicalAgentOccupancyRow } from "./agentOccupancyValidator.js";
 
 function mapRowsByHash(rows = []) {
@@ -96,7 +98,7 @@ function validationError(error, context) {
     columnName: error.columnName || error.fieldName,
     rawValue: error.rawValue,
     errorMessage: error.message,
-    existingRowId: null,
+    existingRowId: error.existingRowId ?? null,
   };
 }
 
@@ -180,6 +182,9 @@ export function prepareAgentOccupancyRow({
   fileHash,
   sourceTimezone,
   dataGrain,
+  reportDateFrom,
+  reportDateTo,
+  scopeDate,
   identityResolver,
   scopeIndex,
   employeeMetadataIndex,
@@ -190,10 +195,13 @@ export function prepareAgentOccupancyRow({
     fileHash,
     sourceTimezone,
     dataGrain,
+    reportDateFrom,
+    reportDateTo,
   });
   // Occupancy Personal ID and Agent Login are retained as source/audit data
   // only. They are not SiBS employee identifiers. Resolve the employee using
-  // Agent Name against the source-specific employee-ledger name column.
+  // the mapped name candidate against the source-specific employee-ledger
+  // name column (including the login-only HeroDash header alias).
   const identity = {
     sourceSystem: mapped.mappedRow.source_system,
     personalId: null,
@@ -207,6 +215,7 @@ export function prepareAgentOccupancyRow({
     identityResult,
     scopeIndex,
     employeeMetadataIndex,
+    scopeDate,
   );
   const validationResult = validateCanonicalAgentOccupancyRow(scopedRow);
   const rowHash = createAgentOccupancyIdentityHash(scopedRow);
@@ -255,13 +264,16 @@ async function processChunk({
   fileHash,
   sourceTimezone,
   dataGrain,
+  reportDateFrom,
+  reportDateTo,
+  scopeDate,
   counters,
   seenRows,
   identityResolver,
   scopeIndex,
   employeeMetadataIndex,
 }) {
-  const preparedRows = rowChunk.map((sourceRow) => prepareAgentOccupancyRow({
+  let preparedRows = rowChunk.map((sourceRow) => prepareAgentOccupancyRow({
     sourceRow,
     headers,
     profileCode,
@@ -269,10 +281,18 @@ async function processChunk({
     fileHash,
     sourceTimezone,
     dataGrain,
+    reportDateFrom,
+    reportDateTo,
+    scopeDate,
     identityResolver,
     scopeIndex,
     employeeMetadataIndex,
   }));
+  const dailyDate = profileCode === AGENT_OCCUPANCY_PROFILE_CODES.HERODASH
+    ? deriveHeroDashProductionDate(reportDateFrom, reportDateTo) : null;
+  if (dailyDate) {
+    preparedRows = guardHeroDashDailyCoverage(preparedRows, await findHeroDashDailyCoverage(dailyDate));
+  }
   const validHashes = [...new Set(
     preparedRows.filter((row) => row.isValid).map((row) => row.rowHash),
   )];
@@ -388,7 +408,7 @@ export function createHeroDashReportingPeriodIssue(batchId, sheetName) {
     errorCode: "HERODASH_REPORTING_PERIOD_UNAVAILABLE",
     columnName: null,
     rawValue: null,
-    errorMessage: "HeroDash Occupancy source does not provide an authoritative reporting period. The selected Task Order and current active scope are used without fabricating source dates.",
+    errorMessage: "HeroDash Occupancy has no verified reporting period. Employee Task Order is resolved from current active ledger scope only; no source dates are fabricated. Undated totals are not monthly KPI evidence.",
     existingRowId: null,
   };
 }
@@ -416,6 +436,8 @@ export async function processAgentOccupancyWorkbook({
   taskOrderId,
   fileHash,
   sourceTimezone,
+  reportDateFrom,
+  reportDateTo,
   onProgress,
   dependencies: dependencyOverrides = {},
 }) {
@@ -429,16 +451,20 @@ export async function processAgentOccupancyWorkbook({
   const dependencies = getProcessorDependencies(dependencyOverrides);
   const sheetName = sheet.sheetName;
   const headerRowNumber = sheet.headerRowNumber || 1;
+  const headers = sheet.headers || [];
   const safeChunkSize = Number.isInteger(Number(chunkSize)) && Number(chunkSize) > 0
     ? Number(chunkSize)
     : 1000;
   const dataGrain = sheet.dataGrain || null;
+  const scopeDate = manilaDateKey();
   const mappingOptions = {
     profileCode,
     taskOrderId,
     fileHash,
     sourceTimezone,
     dataGrain,
+    reportDateFrom,
+    reportDateTo,
   };
   const identitiesByKey = new Map();
   const worksheet = workbook.getWorksheet(sheetName);
@@ -451,7 +477,7 @@ export async function processAgentOccupancyWorkbook({
     { headerRowNumber, chunkSize: safeChunkSize },
     async (rowChunk) => {
       for (const sourceRow of rowChunk) {
-        const identity = mapAgentOccupancyIdentity(sourceRow, [], mappingOptions);
+        const identity = mapAgentOccupancyIdentity(sourceRow, headers, mappingOptions);
         identitiesByKey.set(
           createAgentIdentityCacheKey(identity, {
             matchMode: AGENT_IDENTITY_MATCH_MODES.AGENT_NAME_ONLY,
@@ -490,7 +516,9 @@ export async function processAgentOccupancyWorkbook({
   }
   const uniqueEmployeeUids = [...new Set(matchedEmployeeUids)];
   const [scopeAssignments, employeeMetadata] = await Promise.all([
-    dependencies.findScopeAssignmentsByEmployeeUids(uniqueEmployeeUids),
+    dependencies.findScopeAssignmentsByEmployeeUids(uniqueEmployeeUids, {
+      includeOccupancyEvidence: profileCode === AGENT_OCCUPANCY_PROFILE_CODES.HERODASH,
+    }),
     dependencies.findOccupancyEmployeeMetadataByUids(uniqueEmployeeUids),
   ]);
   const scopeIndex = buildOccupancyScopeIndex(scopeAssignments);
@@ -505,7 +533,7 @@ export async function processAgentOccupancyWorkbook({
     message: "Employee identities and scope resolved. Processing occupancy records.",
   });
 
-  if (profileCode === AGENT_OCCUPANCY_PROFILE_CODES.HERODASH) {
+  if (profileCode === AGENT_OCCUPANCY_PROFILE_CODES.HERODASH && !reportDateFrom && !reportDateTo) {
     await dependencies.insertImportErrors([
       createHeroDashReportingPeriodIssue(batch.id, sheetName),
     ]);
@@ -518,7 +546,7 @@ export async function processAgentOccupancyWorkbook({
     async (rowChunk) => {
       await dependencies.processChunk({
         rowChunk,
-        headers: [],
+        headers,
         sheetName,
         batch,
         profile,
@@ -527,6 +555,9 @@ export async function processAgentOccupancyWorkbook({
         fileHash,
         sourceTimezone,
         dataGrain,
+        reportDateFrom,
+        reportDateTo,
+        scopeDate,
         counters,
         seenRows,
         identityResolver,

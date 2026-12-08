@@ -4,7 +4,7 @@ import {
   toStringValue,
 } from "../../shared/valueConversionService.js";
 
-import { durationForCell, timestampForSource, classifyPeriod } from "./activitySourceValues.js";
+import { durationForCell, timestampForSource, classifyPeriod, resolveLoggedInSession } from "./activitySourceValues.js";
 
 function normalizeHeader(value) {
   return String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -54,27 +54,45 @@ export function mapAgentActivityRow(sourceRow = {}, options = {}) {
   const grain = options.dataGrain || "AGENT_ACTIVITY_INTERVAL";
   const login = grain === "AGENT_LOGIN_SESSION";
   let dateFound = findValue(sourceRow, ["Date"]);
-  if(login && !dateFound.value){const logged=findValue(sourceRow,["Logged in"]); if(/^\d{4}-\d{2}-\d{2}$/.test(String(logged.value||"")))dateFound=logged;}
+  const logged = findValue(sourceRow, ["Logged in"]);
   const startFound = findValue(sourceRow, [login ? "Login" : "Start Time"]);
   const endFound = findValue(sourceRow, [login ? "Logout" : "End Time"]);
   const durationFound = findValue(sourceRow, ["Duration"]);
-  let dateResult = toDateValue(dateFound.value);
-  if(/^\d{4}-\d{2}-\d{2}$/.test(String(dateFound.value||"")) && !classifyPeriod(dateFound.value,dateFound.value))dateResult={ok:false,value:null,errorCode:"INVALID_DATE",message:"Invalid source date"};
-  const startResult = timestampForSource(startFound.value, dateResult.value);
-  const productionDate = dateResult.value || (login ? startResult.value?.slice(0,10) : null);
-  let endResult = timestampForSource(endFound.value, productionDate);
   const durationResult = durationForCell(durationFound.value, options.durationCell?.(durationFound.key));
-  // Only roll a clock-only end into tomorrow when the reported duration confirms it.
-  if (startResult.value && endResult.value && endResult.value < startResult.value && ((typeof endFound.value === "number" && endFound.value >= 0 && endFound.value < 1) || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(String(endFound.value||"")))) {
-    const end = new Date(endResult.value.replace(" ","T")+"Z"); end.setUTCDate(end.getUTCDate()+1);
-    const candidate = end.toISOString().slice(0,19).replace("T"," ");
-    const seconds = (end - new Date(startResult.value.replace(" ","T")+"Z"))/1000;
-    if (Number.isFinite(durationResult.value) && Math.abs(seconds-durationResult.value)<=1) endResult={ok:true,value:candidate};
+  let productionDate, startResult, endResult;
+  const fuseLoginRange = login && ["FUSECOM", "FUSENET"].includes(sourceSystem.toUpperCase()) &&
+    String(logged.value ?? "").trim() !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(String(logged.value).trim());
+  if (fuseLoginRange) {
+    const resolved = resolveLoggedInSession({loggedIn:logged.value, login:startFound.value,
+      logout:endFound.value, durationResult, explicitDate:dateFound.value});
+    productionDate = resolved.value?.productionDate ?? null;
+    startResult = {ok:resolved.ok, value:resolved.value?.startAt ?? null};
+    endResult = {ok:resolved.ok, value:resolved.value?.endAt ?? null};
+    if (!resolved.ok) {
+      const found = {start_at:startFound, end_at:endFound, duration_seconds:durationFound,
+        production_date:resolved.errorCode === "LOGIN_SESSION_DATE_INVALID" ? dateFound : logged}[resolved.fieldName];
+      pushConversionError(conversionErrors, resolved.fieldName, found, resolved);
+    }
+  } else {
+    // Preserve the existing standalone Date / Logged in date and other source profiles.
+    if (login && !dateFound.value && /^\d{4}-\d{2}-\d{2}$/.test(String(logged.value || ""))) dateFound=logged;
+    let dateResult = toDateValue(dateFound.value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(dateFound.value||"")) && !classifyPeriod(dateFound.value,dateFound.value)) dateResult={ok:false,value:null,errorCode:"INVALID_DATE",message:"Invalid source date"};
+    startResult = timestampForSource(startFound.value, dateResult.value);
+    productionDate = dateResult.value || (login ? startResult.value?.slice(0,10) : null);
+    endResult = timestampForSource(endFound.value, productionDate);
+    // Only roll a clock-only end into tomorrow when the reported duration confirms it.
+    if (startResult.value && endResult.value && endResult.value < startResult.value && ((typeof endFound.value === "number" && endFound.value >= 0 && endFound.value < 1) || /^\d{1,2}:\d{2}(?::\d{2})?$/.test(String(endFound.value||"")))) {
+      const end = new Date(endResult.value.replace(" ","T")+"Z"); end.setUTCDate(end.getUTCDate()+1);
+      const candidate = end.toISOString().slice(0,19).replace("T"," ");
+      const seconds = (end - new Date(startResult.value.replace(" ","T")+"Z"))/1000;
+      if (Number.isFinite(durationResult.value) && Math.abs(seconds-durationResult.value)<=1) endResult={ok:true,value:candidate};
+    }
+    pushConversionError(conversionErrors, "production_date", dateFound, dateResult);
+    pushConversionError(conversionErrors, "start_at", startFound, startResult);
+    pushConversionError(conversionErrors, "end_at", endFound, endResult);
+    pushConversionError(conversionErrors, "duration_seconds", durationFound, durationResult);
   }
-  pushConversionError(conversionErrors, "production_date", dateFound, dateResult);
-  pushConversionError(conversionErrors, "start_at", startFound, startResult);
-  pushConversionError(conversionErrors, "end_at", endFound, endResult);
-  pushConversionError(conversionErrors, "duration_seconds", durationFound, durationResult);
   const status = getString(sourceRow, [login ? "Logout reason" : "Status"]);
   const durationMismatch = startResult.value && endResult.value && Number.isFinite(durationResult.value) && Math.abs((Date.parse(endResult.value.replace(" ","T")+"Z")-Date.parse(startResult.value.replace(" ","T")+"Z"))/1000-durationResult.value)>1;
   const quality = !startResult.value || !endResult.value || durationResult.value===null ? "INCOMPLETE" : durationMismatch ? "DURATION_MISMATCH" : !options.sourceTimezone ? "TIMEZONE_UNVERIFIED" : "VALID";

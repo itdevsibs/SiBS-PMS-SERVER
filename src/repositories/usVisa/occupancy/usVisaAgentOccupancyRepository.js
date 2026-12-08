@@ -166,6 +166,30 @@ function getInsertValues(row = {}) {
   ];
 }
 
+// Guard retries of partial uploads, including older TO-dependent HeroDash hashes.
+// Called under the existing serialized US Visa import lock, before creating a batch.
+export async function findHeroDashOccupancyStoredFileBatch(fileHash, profileId) {
+  const [rows] = await pmsDb.query(`
+    SELECT b.id FROM ${pmsTables.usVisaImportBatches} b
+    WHERE b.file_hash = ? AND b.import_profile_id = ?
+      AND EXISTS (SELECT 1 FROM ${pmsTables.usVisaRawAgentOccupancy} ao
+        WHERE ao.batch_id = b.id AND ao.source_system = 'HERODASH')
+    ORDER BY b.id DESC LIMIT 1`, [fileHash, profileId]);
+  return rows[0] || null;
+}
+
+// Do not restrict batch status: partially stored failed batches also reserve coverage.
+// A legacy single-day row with NULL production_date must not be imported again.
+export async function findHeroDashDailyCoverage(date) {
+  const [rows] = await pmsDb.query(`
+    SELECT id, batch_id, sibs_id, source_agent_key, agent_name_raw
+    FROM ${pmsTables.usVisaRawAgentOccupancy}
+    WHERE source_system = 'HERODASH'
+      AND (production_date = ? OR (report_date_from = ? AND report_date_to = ?))
+    ORDER BY id`, [date, date, date]);
+  return rows;
+}
+
 export async function findAgentOccupancyByIdentityHashes(hashes = []) {
   const uniqueHashes = [...new Set(hashes.filter(Boolean))];
   if (!uniqueHashes.length) return [];

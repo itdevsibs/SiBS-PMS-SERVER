@@ -1,5 +1,5 @@
 // Read-only compatibility API for the Task Order Ledger.
-import { pmsDb, pmsTables } from '../config/db.js';
+import { pmsDb, pmsTables } from '../../config/db.js';
 
 export async function getTaskOrderLedger(req, res) {
   try {

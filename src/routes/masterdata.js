@@ -1,5 +1,6 @@
 // Handles Master Data & Employee Identity Ledger APIs
 import { Router } from "express";
+import { invalidateEmployeeKpiCache } from "../services/cache/employeeKpiCacheService.js";
 import {
   kronosDb,
   kronosTables,
@@ -480,6 +481,7 @@ router.put("/ledger/:sibsId", async (req, res, next) => {
       // Employee ledger is now the single source of truth for tool identities.
 
       await connection.commit();
+      invalidateEmployeeKpiCache("LEDGER");
 
       return res.json({
         success: true,
@@ -570,6 +572,7 @@ router.post("/ledger/batch-import", async (req, res, next) => {
       }
 
       await connection.commit();
+      invalidateEmployeeKpiCache("LEDGER");
 
       return res.json({
         success: true,
@@ -707,6 +710,7 @@ router.post("/ledger/import-us-visa", async (req, res, next) => {
       `);
 
       await connection.commit();
+      invalidateEmployeeKpiCache("LEDGER");
 
       return res.json({
         success: true,

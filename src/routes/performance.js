@@ -7,27 +7,40 @@ import {
   getCallsReportSkillOptions,
   getWfmCallsKpi,
   getWfmSkills,
-} from "../controllers/callKpiController.js";
-import { getWfmEmailsKpi, getWfmEmailsReport } from "../controllers/emailKpiController.js";
-import { getChatReport } from "../controllers/chatKpiController.js";
+} from "../controllers/usVisa/callKpiController.js";
+import { getWfmEmailsKpi, getWfmEmailsReport } from "../controllers/usVisa/emailKpiController.js";
+import { getChatReport } from "../controllers/usVisa/chatKpiController.js";
 import {
   getWfmQualityAuditKpi,
   getWfmQualityAuditReportHandler,
   getWfmQualityAuditRowDetail,
-} from "../controllers/qualityAuditKpiController.js";
+} from "../controllers/usVisa/qualityAuditKpiController.js";
 import {
   getKpiEvidenceReport,
   manageKpiEvidence,
   getWfmAbsenteeismKpi,
   getWfmOccupancyKpi,
   getWfmUtilizationKpi,
-} from "../controllers/occupancyKpiController.js";
+} from "../controllers/usVisa/occupancyKpiController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
-import { getReportTaskOrderVersions, compareTaskOrderReports } from "../controllers/taskOrderVersionReportController.js";
+import { getReportTaskOrderVersions, compareTaskOrderReports } from "../controllers/usVisa/taskOrderVersionReportController.js";
 import { requireRole } from "../middleware/roleMiddleware.js";
 import { getUsVisaKpiTargetSettings, getUsVisaKpiTargetHistory, saveUsVisaKpiTarget } from "../controllers/usVisa/usVisaKpiTargetController.js";
 
+import { employeeKpiHandlers, requireEmployeeKpiAccess } from "../controllers/usVisa/employeeKpiController.js";
+
 const router = express.Router();
+
+// Individual employee performance is more sensitive than aggregate reports.
+const employeeKpiAccess = [authMiddleware, requireEmployeeKpiAccess];
+router.get('/kpis/us-visa/employee-summary', ...employeeKpiAccess, employeeKpiHandlers.summary);
+router.get('/kpis/us-visa/employee-kpi', ...employeeKpiAccess, employeeKpiHandlers.kpi);
+router.get('/kpis/us-visa/employee-incentives', ...employeeKpiAccess, employeeKpiHandlers.incentives);
+router.get('/kpis/us-visa/employee-kpi/employees/:sibsId/daily-history', ...employeeKpiAccess, employeeKpiHandlers.history);
+router.get('/kpis/us-visa/employee-kpi/employees/:sibsId', ...employeeKpiAccess, employeeKpiHandlers.employee);
+router.get('/kpis/us-visa/employee-kpi/configuration', ...employeeKpiAccess, employeeKpiHandlers.configuration);
+router.get('/kpis/us-visa/employee-kpi/data-coverage', ...employeeKpiAccess, employeeKpiHandlers.coverage);
+router.post('/kpis/us-visa/employee-kpi/refresh', ...employeeKpiAccess, employeeKpiHandlers.refresh);
 
 const requirePerformanceViewer = [
   authMiddleware,

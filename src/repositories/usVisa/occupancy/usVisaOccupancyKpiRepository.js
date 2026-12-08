@@ -18,6 +18,13 @@ function appendTaskOrderFilter(conditions, values, taskOrder) {
   values.push(...taskOrders);
 }
 
+// Only HeroDash periods explicitly attributable to exactly one day may enter
+// daily reports. Require verified employee attribution even for legacy rows.
+const HERO_DAILY_ELIGIBILITY = `(ao.source_system <> 'HERODASH' OR (
+  ao.report_date_from = ao.production_date AND ao.report_date_to = ao.production_date
+  AND ao.mapping_status = 'MATCHED' AND ao.sibs_id IS NOT NULL AND TRIM(ao.sibs_id) <> ''
+))`;
+
 function baseConditions() {
   return {
     conditions: [
@@ -26,6 +33,7 @@ function baseConditions() {
       // Rows with an unresolved roster scope are kept in canonical raw storage
       // with task_order_id = NULL but must not inflate account-level KPIs.
       "ao.production_date IS NOT NULL",
+      HERO_DAILY_ELIGIBILITY,
       "ao.task_order_id IS NOT NULL",
       "TRIM(ao.task_order_id) <> ''",
     ],
@@ -38,40 +46,44 @@ function baseConditions() {
  *
  * Completed import batches already store their report date range, so use that
  * small metadata table first instead of scanning the full Occupancy fact table.
- * Fall back to raw production_date only for legacy batches without report dates.
+ * Merge eligible HeroDash canonical production dates; fall back to all raw
+ * production dates when non-HeroDash metadata is missing.
  */
 export async function getAgentOccupancyKpiDateBounds({ taskOrder = null } = {}) {
   const taskOrders = [...new Set(normalizeList(taskOrder).map((item) => item.toUpperCase()))];
-  const batchConditions = [
-    `b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})`,
-    "UPPER(COALESCE(p.profile_code, '')) LIKE '%AGENT_OCCUPANCY%'",
-  ];
-  const batchValues = [...KPI_BATCH_STATUSES];
-
-  if (taskOrders.length) {
-    batchConditions.push(`UPPER(b.task_order_id) IN (${taskOrders.map(() => "?").join(", ")})`);
-    batchValues.push(...taskOrders);
-  }
-
-  const [batchRows] = await pmsDb.query(
-    `
-      SELECT
-        DATE_FORMAT(MIN(b.report_date_from), '%Y-%m-%d') AS min_date,
+  // Preserve the non-HeroDash metadata fast path, but always merge eligible
+  // HeroDash canonical dates. Period-only batch metadata is not a daily date.
+  if (!taskOrders.length) {
+    const [batchRows] = await pmsDb.query(`
+      SELECT DATE_FORMAT(MIN(b.report_date_from), '%Y-%m-%d') AS min_date,
         DATE_FORMAT(MAX(b.report_date_to), '%Y-%m-%d') AS max_date
       FROM ${pmsTables.usVisaImportBatches} b
       LEFT JOIN ${pmsTables.usVisaImportProfiles} p ON p.id = b.import_profile_id
-      WHERE ${batchConditions.join("\n        AND ")}
+      WHERE b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})
+        AND UPPER(COALESCE(p.profile_code, '')) LIKE '%AGENT_OCCUPANCY%'
+        AND UPPER(COALESCE(p.profile_code, '')) <> 'HERODASH_AGENT_OCCUPANCY'
         AND (b.report_date_from IS NOT NULL OR b.report_date_to IS NOT NULL)
-    `,
-    batchValues,
-  );
-
-  const batchMinDate = batchRows[0]?.min_date || null;
-  const batchMaxDate = batchRows[0]?.max_date || null;
-  if (batchMinDate && batchMaxDate) {
-    return { minDate: batchMinDate, maxDate: batchMaxDate };
+    `, [...KPI_BATCH_STATUSES]);
+    const minDate = batchRows[0]?.min_date || null;
+    const maxDate = batchRows[0]?.max_date || null;
+    if (minDate && maxDate) {
+      const { conditions, values } = baseConditions();
+      const [heroRows] = await pmsDb.query(`
+        SELECT DATE_FORMAT(MIN(ao.production_date), '%Y-%m-%d') AS min_date,
+          DATE_FORMAT(MAX(ao.production_date), '%Y-%m-%d') AS max_date
+        FROM ${pmsTables.usVisaRawAgentOccupancy} ao
+        INNER JOIN ${pmsTables.usVisaImportBatches} b ON b.id = ao.batch_id
+        WHERE ${conditions.join(" AND ")} AND ao.source_system = 'HERODASH'
+      `, values);
+      const heroMin = heroRows[0]?.min_date;
+      const heroMax = heroRows[0]?.max_date;
+      return {
+        minDate: heroMin && heroMin < minDate ? heroMin : minDate,
+        maxDate: heroMax && heroMax > maxDate ? heroMax : maxDate,
+      };
+    }
   }
-
+  // Selected TOs use canonical row-level dates rather than batch-level TOs.
   const { conditions, values } = baseConditions();
   appendTaskOrderFilter(conditions, values, taskOrder);
 
@@ -170,8 +182,8 @@ export async function getAgentOccupancyKpiRows({
 }
 
 /**
- * Lists available Occupancy Task Orders from successful import-batch metadata.
- * This avoids a DISTINCT scan over the much larger Occupancy fact table.
+ * Lists available daily Occupancy Task Orders from legacy metadata and
+ * canonical dated rows, including imports without a batch-level Task Order.
  */
 export async function listAgentOccupancyValidTaskOrders() {
   const [rows] = await pmsDb.query(
@@ -181,6 +193,7 @@ export async function listAgentOccupancyValidTaskOrders() {
       LEFT JOIN ${pmsTables.usVisaImportProfiles} p ON p.id = b.import_profile_id
       WHERE b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})
         AND UPPER(COALESCE(p.profile_code, '')) LIKE '%AGENT_OCCUPANCY%'
+        AND UPPER(COALESCE(p.profile_code, '')) <> 'HERODASH_AGENT_OCCUPANCY'
         AND b.task_order_id IS NOT NULL
         AND TRIM(b.task_order_id) <> ''
         AND (b.report_date_from IS NOT NULL OR b.report_date_to IS NOT NULL)
@@ -189,11 +202,8 @@ export async function listAgentOccupancyValidTaskOrders() {
     [...KPI_BATCH_STATUSES],
   );
 
-  if (rows.length) {
-    return rows.map((r) => r.task_order_id);
-  }
-
-  // Legacy fallback for old batches that did not persist Task Order/date metadata.
+  // Include row-attributed dated imports even when older batch metadata exists.
+  // Only single-day, attributed HeroDash rows enter these daily-report options.
   const [legacyRows] = await pmsDb.query(
     `
       SELECT DISTINCT ao.task_order_id
@@ -201,6 +211,7 @@ export async function listAgentOccupancyValidTaskOrders() {
       INNER JOIN ${pmsTables.usVisaImportBatches} b ON b.id = ao.batch_id
       WHERE b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})
         AND ao.production_date IS NOT NULL
+        AND ${HERO_DAILY_ELIGIBILITY}
         AND ao.task_order_id IS NOT NULL
         AND TRIM(ao.task_order_id) <> ''
       ORDER BY ao.task_order_id ASC
@@ -208,7 +219,7 @@ export async function listAgentOccupancyValidTaskOrders() {
     [...KPI_BATCH_STATUSES],
   );
 
-  return legacyRows.map((r) => r.task_order_id);
+  return [...new Set([...rows, ...legacyRows].map(r => r.task_order_id))].sort();
 }
 
 /**

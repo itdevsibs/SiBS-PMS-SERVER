@@ -5,7 +5,7 @@ import {
   addHistoryLog,
   clearHistoryLogs,
   getHistoryLogs,
-} from "../controllers/historyLogController.js";
+} from "../controllers/shared/historyLogController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { requireRole } from "../middleware/roleMiddleware.js";
 

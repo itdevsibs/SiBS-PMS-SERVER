@@ -1,3 +1,5 @@
+import { deriveHeroDashProductionDate } from "./heroDashOccupancyImportPolicy.js";
+
 const VALID_GRAINS = new Set([
   "AGENT_OCCUPANCY_DAY",
   "AGENT_OCCUPANCY_PERIOD",
@@ -103,6 +105,12 @@ export function validateCanonicalAgentOccupancyRow(row = {}) {
   }
 
   if (row.data_grain === "AGENT_OCCUPANCY_PERIOD") {
+    if (row.source_system === "HERODASH") {
+      const expected = deriveHeroDashProductionDate(row.report_date_from, row.report_date_to);
+      if ((row.production_date ?? null) !== expected) {
+        errors.push(makeIssue("production_date", "HERODASH_PRODUCTION_DATE_MISMATCH", row.production_date, "HeroDash production_date must equal both valid reporting dates for single-day periods, and must be NULL otherwise."));
+      }
+    }
     const hasFrom = !isBlank(row.report_date_from);
     const hasTo = !isBlank(row.report_date_to);
     if (hasFrom !== hasTo) {

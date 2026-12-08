@@ -1,4 +1,6 @@
 // Orchestrates US VISA raw XLSX/CSV imports from upload through canonical storage.
+import { resolveHeroDashOccupancyPeriod } from "./agentOccupancy/heroDashOccupancyImportPolicy.js";
+import { findHeroDashOccupancyStoredFileBatch } from "../../../repositories/usVisa/occupancy/usVisaAgentOccupancyRepository.js";
 import { classifyPeriod } from "./agentActivity/activitySourceValues.js";
 import path from "node:path";
 import { pmsDb, pmsTables } from "../../../config/db.js";
@@ -280,13 +282,14 @@ function getCellSourceValue(cell) {
   return value;
 }
 
-function getWorkbookReportDateRange(workbook) {
+function getWorkbookReportDateRange(workbook, sheetName = null) {
   const range = {
     reportDateFrom: null,
     reportDateTo: null,
   };
 
-  for (const worksheet of workbook.worksheets) {
+  const worksheets = sheetName ? [workbook.getWorksheet(sheetName)].filter(Boolean) : workbook.worksheets;
+  for (const worksheet of worksheets) {
     for (
       let rowNumber = 1;
       rowNumber <= Math.min(worksheet.rowCount, 12);
@@ -419,9 +422,9 @@ export async function importUsVisaRawWorkbook(options = {}) {
         .trim()
         .toUpperCase();
 
-      // FuseCom and FuseNet Occupancy resolve TO per row from employee scope;
-      // ignore any legacy client-supplied Task Order for these two profiles.
-      if (!["FUSECOM", "FUSENET"].includes(occupancySourceSystem)) {
+      // All three Occupancy sources resolve TO per row from employee scope.
+      // Ignore legacy client-supplied selections for these sources.
+      if (!["FUSECOM", "FUSENET", "HERODASH"].includes(occupancySourceSystem)) {
         try {
           occupancyTaskOrder = assertPublishedImportTaskOrder(
             await readVersionSnapshot('current'), options.taskOrderId, occupancySourceSystem,
@@ -481,6 +484,19 @@ export async function importUsVisaRawWorkbook(options = {}) {
       };
     }
 
+    // A failed historical upload may have committed canonical rows before failure.
+    // The file-level guard also protects legacy TO-dependent hashes from re-attribution.
+    if (profileCode === "HERODASH_AGENT_OCCUPANCY") {
+      const partialBatch = await findHeroDashOccupancyStoredFileBatch(fileHash, profile.id);
+      if (partialBatch) {
+        return {
+          batch: null, rejected: true, code: "HERODASH_PARTIAL_IMPORT_EXISTS",
+          message: `HeroDash file already has stored rows in batch ${partialBatch.id}. Review/delete that batch through Import Management before retrying.`,
+          profile, profileCode, fileHash, worksheetNames: [], workbookValidation: null, counters,
+        };
+      }
+    }
+
     const heapBeforeWorkbookBytes = isAgentLevel
       ? process.memoryUsage().heapUsed
       : null;
@@ -503,10 +519,18 @@ export async function importUsVisaRawWorkbook(options = {}) {
       agentPerformance.heapAfterWorkbookBytes = process.memoryUsage().heapUsed;
     }
 
-    const workbookDateRange = getWorkbookReportDateRange(workbook);
-    const reportDateFrom =
-      options.reportDateFrom || workbookDateRange.reportDateFrom;
-    const reportDateTo = options.reportDateTo || workbookDateRange.reportDateTo;
+    const workbookDateRange = getWorkbookReportDateRange(workbook,
+      profileCode === "HERODASH_AGENT_OCCUPANCY" ? "Sheet1" : null);
+    let reportDateFrom = options.reportDateFrom || workbookDateRange.reportDateFrom;
+    let reportDateTo = options.reportDateTo || workbookDateRange.reportDateTo;
+    if (profileCode === "HERODASH_AGENT_OCCUPANCY") {
+      const period = resolveHeroDashOccupancyPeriod(options, workbookDateRange);
+      if (!period.ok) {
+        return { batch: null, rejected: true, code: period.code, message: period.message,
+          profile, profileCode, fileHash, worksheetNames: getWorksheetNames(workbook), workbookValidation: null, counters };
+      }
+      ({ reportDateFrom, reportDateTo } = period);
+    }
 
     reportImportProgress(progressToken, {
       stage: "validating",

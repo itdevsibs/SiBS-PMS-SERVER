@@ -1,14 +1,15 @@
-import { invalidateWfmImportedKpiCache } from "../services/cache/wfmImportedKpiCacheService.js";
+import { invalidateEmployeeKpiCache } from "../../services/cache/employeeKpiCacheService.js";
+import { invalidateWfmImportedKpiCache } from "../../services/cache/wfmImportedKpiCacheService.js";
 // Writes to the existing ledger with serialized, atomic transactions and append-only history.
 import { randomUUID } from 'node:crypto';
-import { assertLiveLedgerMatchesPublishedHead, publishVersionInTransaction, listPublishedVersions, readVersionSnapshot, compareVersionSnapshots } from '../services/taskOrderManagement/taskOrderVersionService.js';
-import { requireSourceSystem, VersioningError } from '../services/taskOrderManagement/taskOrderVersionDomain.js';
-import { pmsDb, pmsTables } from '../config/db.js';
+import { assertLiveLedgerMatchesPublishedHead, publishVersionInTransaction, listPublishedVersions, readVersionSnapshot, compareVersionSnapshots } from '../../services/taskOrderManagement/taskOrderVersionService.js';
+import { requireSourceSystem, VersioningError } from '../../services/taskOrderManagement/taskOrderVersionDomain.js';
+import { pmsDb, pmsTables } from '../../config/db.js';
 import {
   buildCountryAssignments, cleanText, countryKey, getEditableCountry,
   isActive, isDuplicateSkill, LedgerEditError, optionalBusinessDate,
   requireReason, requireText, validateNewCountry,
-} from '../services/taskOrderManagement/taskOrderManagementDomain.js';
+} from '../../services/taskOrderManagement/taskOrderManagementDomain.js';
 
 const LEDGER = pmsTables.usVisaTaskOrderLedger;
 const PROFILES = pmsTables.usVisaTaskOrderLedgerProfiles;
@@ -70,6 +71,7 @@ async function withWriteTransaction(req, res, handler) {
     });
     await conn.commit(); inTransaction = false;
     invalidateWfmImportedKpiCache();
+    invalidateEmployeeKpiCache("TASK_ORDER");
     return success(res, {...data, publishedVersion: publication});
   } catch (error) {
     if (inTransaction) { try { await conn.rollback(); } catch (rollbackError) { console.error('Ledger rollback failed', rollbackError); } }

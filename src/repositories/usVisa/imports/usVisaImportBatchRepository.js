@@ -1,3 +1,4 @@
+import { invalidateEmployeeKpiCache } from "../../../services/cache/employeeKpiCacheService.js";
 // Persists US VISA import batch lifecycle records in the PMS database.
 import crypto from "crypto";
 
@@ -393,6 +394,7 @@ export async function deleteBatchById(batchId, { isEmail = false } = {}) {
       `DELETE FROM ${pmsTables.usVisaImportBatches} WHERE id = ?`, [batchId],
     );
     await connection.commit();
+    invalidateEmployeeKpiCache("IMPORT");
     return result.affectedRows > 0;
   } catch (error) {
     await connection.rollback();

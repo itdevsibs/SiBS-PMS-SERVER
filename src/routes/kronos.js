@@ -6,7 +6,7 @@ import {
   getKronosIntegrationStatus,
   getKronosLiveAttendance,
   getKronosTrackerHistoryPreview,
-} from "../controllers/kronosIntegrationController.js";
+} from "../controllers/kronos/kronosIntegrationController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { requireRole } from "../middleware/roleMiddleware.js";
 

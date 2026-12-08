@@ -9,6 +9,8 @@ import {
   toOccupancyDurationSeconds,
 } from "./agentOccupancyTimeService.js";
 
+import { deriveHeroDashProductionDate } from "./heroDashOccupancyImportPolicy.js";
+
 export const AGENT_OCCUPANCY_PROFILE_CODES = Object.freeze({
   FUSECOM: "FUSECOM_AGENT_OCCUPANCY",
   FUSENET: "FUSENET_AGENT_OCCUPANCY",
@@ -172,10 +174,10 @@ function baseRow(sourceRow, sourceSystem, grain, options = {}) {
     sibs_id: null,
     mapping_status: "UNMATCHED",
     mapping_method: null,
-    source_task_order: ["FUSECOM", "FUSENET"].includes(sourceSystem)
+    source_task_order: ["FUSECOM", "FUSENET", "HERODASH"].includes(sourceSystem)
       ? null
       : options.taskOrderId || null,
-    task_order_id: ["FUSECOM", "FUSENET"].includes(sourceSystem)
+    task_order_id: ["FUSECOM", "FUSENET", "HERODASH"].includes(sourceSystem)
       ? null
       : options.taskOrderId || null,
   };
@@ -243,19 +245,30 @@ function mapFuseRow(sourceRow, profileCode, options) {
   return { mappedRow, rowJson: { ...(sourceRow.rowJson || {}) }, conversionErrors };
 }
 
-function mapHeroDashRow(sourceRow, options) {
+function mapHeroDashRow(sourceRow, headers, options) {
   const mappedRow = baseRow(sourceRow, "HERODASH", AGENT_OCCUPANCY_GRAINS.PERIOD, options);
   const conversionErrors = [];
   mappedRow.source_file_hash = options.fileHash || null;
+  mappedRow.report_date_from = options.reportDateFrom || null;
+  mappedRow.report_date_to = options.reportDateTo || null;
+  mappedRow.production_date = deriveHeroDashProductionDate(mappedRow.report_date_from, mappedRow.report_date_to);
 
   const sourceIdentity = mapSourceIdentity(sourceRow);
-  // Do not substitute Agent Login when Agent Name is missing. Occupancy
-  // matching must remain name-based so the source-specific alias and Kronos
-  // name fallback both receive the actual agent name from the download.
-  mappedRow.agent_name_raw = sourceIdentity.agentName;
+  // HeroDash's new export labels its sole name column "Agent login".
+  // Only permit this alias when the worksheet has no Agent Name/Agent header.
+  // The actual import passes validated worksheet headers in both passes.
+  // Direct mapper callers without headers can use the source row's full keys.
+  const sourceHeaders = new Set((headers.length ? headers : Object.keys(sourceRow.rowJson || {}))
+    .map((header) => normalizeHeader(typeof header === "string" ? header : header?.sourceHeader)));
+  const hasNameHeader = sourceHeaders.has("agent name") || sourceHeaders.has("agent");
+  const usesLoginNameHeader = !hasNameHeader && sourceHeaders.has("agent login");
+  const nameCandidate = usesLoginNameHeader
+    ? toStringValue(getValue(sourceRow, "Agent login")).value
+    : sourceIdentity.agentName;
+  mappedRow.agent_name_raw = nameCandidate;
   mappedRow.agent_login = sourceIdentity.agentLogin;
   mappedRow.personal_id = sourceIdentity.personalId;
-  mappedRow.source_agent_key = sourceIdentity.agentName;
+  mappedRow.source_agent_key = nameCandidate;
 
   addConvertedValue({ mappedRow, conversionErrors, targetField: "answered_sessions", sourceHeader: "Answered call", rawValue: getValue(sourceRow, "Answered call"), converter: toIntegerValue });
   addConvertedValue({ mappedRow, conversionErrors, targetField: "avg_calls_per_hour", sourceHeader: "AVG calls/hour", rawValue: getValue(sourceRow, "AVG calls/hour"), converter: toDecimalValue });
@@ -268,13 +281,13 @@ function mapHeroDashRow(sourceRow, options) {
   return { mappedRow, rowJson: { ...(sourceRow.rowJson || {}) }, conversionErrors };
 }
 
-export function mapAgentOccupancyRow(sourceRow = {}, _headers = [], options = {}) {
+export function mapAgentOccupancyRow(sourceRow = {}, headers = [], options = {}) {
   const profileCode = options.profileCode;
   if ([AGENT_OCCUPANCY_PROFILE_CODES.FUSECOM, AGENT_OCCUPANCY_PROFILE_CODES.FUSENET].includes(profileCode)) {
     return mapFuseRow(sourceRow, profileCode, options);
   }
   if (profileCode === AGENT_OCCUPANCY_PROFILE_CODES.HERODASH) {
-    return mapHeroDashRow(sourceRow, options);
+    return mapHeroDashRow(sourceRow, headers, options);
   }
   throw new Error(`Unsupported Agent Occupancy profile "${profileCode || ""}".`);
 }
@@ -286,7 +299,8 @@ export function mapAgentOccupancyIdentity(sourceRow = {}, headers = [], options 
   // SiBS employee identities. Preserve them on the canonical/audit row, but
   // do not use them for employee resolution. Occupancy identity resolution is
   // intentionally name-based against the source-specific employee-ledger
-  // column (FuseCom/FuseNet/HeroDash).
+  // column (FuseCom/FuseNet/HeroDash). Only the login-only HeroDash export
+  // normalizes Agent login to a candidate name; no login-key lookup is enabled.
   return {
     sourceSystem: result.source_system,
     personalId: null,

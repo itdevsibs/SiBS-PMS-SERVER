@@ -1,6 +1,7 @@
 // Explicit preview -> approval -> apply for the US Visa Employee Ledger.
 // Never invoke this service from a normal ledger GET or KPI request.
 import { createHash, randomUUID } from "node:crypto";
+import { invalidateEmployeeKpiCache } from "../cache/employeeKpiCacheService.js";
 import { pmsDb, pmsTables } from "../../config/db.js";
 import { fetchKronosLedgerCollections } from "../../repositories/kronos/kronosEmployeeLedgerRepository.js";
 import { buildUsVisaLedgerSyncPlan } from "./usVisaLedgerHierarchy.js";
@@ -276,6 +277,7 @@ export async function applyUsVisaKronosLedgerSync({ actor, previewToken }) {
       }
     }
     await connection.commit();
+    invalidateEmployeeKpiCache("LEDGER");
     previews.delete(String(previewToken));
     return { success: true, ...results, message: "Kronos sync applied. Verified missing US Visa dates populated; historical values preserved." };
   } catch (error) {

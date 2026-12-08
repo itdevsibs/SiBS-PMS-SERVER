@@ -1,3 +1,4 @@
+import { captureKpiDurationEvidence, trackerDurationCandidatePaths } from "../../services/kronos/kronosEmployeeKpiDurationEvidence.js";
 import { getKronosApiResponse } from "../../services/kronos/kronosApiClient.js";
 
 const OPTIMIZED_ATTENDANCE_ENDPOINT = "/api/v1/employee-attendance";
@@ -561,13 +562,13 @@ export async function getKronosUtilizationTrackerEmployeeDayRows({
   };
 }
 
-function findCoveringAttendance(map, accountId, from, to, { cache = false } = {}) {
+function findCoveringAttendance(map, accountId, from, to, { cache = false, variant = "" } = {}) {
   const now = Date.now();
   let best = null;
   let shortest = Infinity;
   for (const [key, entry] of map) {
-    const [id, start, end] = key.split("|");
-    if (Number(id) !== accountId || start > from || end < to) continue;
+    const [id, start, end, keyVariant = ""] = key.split("|");
+    if (keyVariant !== variant || Number(id) !== accountId || start > from || end < to) continue;
     if (cache && entry.expiresAt <= now) {
       map.delete(key);
       continue;
@@ -584,13 +585,13 @@ function findCoveringAttendance(map, accountId, from, to, { cache = false } = {}
 // After progressive weekly loads, reconstruct a full-range raw attendance
 // collection from verified cached weekly partitions. This avoids a second
 // 42-day Kronos fetch solely to calculate the canonical six-week summary.
-export function findPartitionedAttendanceCache(accountId, from, to, cacheEntries = attendanceCache) {
+export function findPartitionedAttendanceCache(accountId, from, to, cacheEntries = attendanceCache, variant = "", employeeKpiEvidence = false) {
   const now = Date.now();
   const entries = [];
   for (const [key, entry] of cacheEntries) {
     if (entry.expiresAt <= now) { cacheEntries.delete(key); continue; }
-    const [id, start, end] = key.split("|");
-    if (Number(id) !== accountId || start > to || end < from) continue;
+    const [id, start, end, keyVariant = ""] = key.split("|");
+    if (keyVariant !== variant || Number(id) !== accountId || start > to || end < from) continue;
     entries.push({ start, end, data: entry.data });
   }
   let cursor = from;
@@ -608,10 +609,11 @@ export function findPartitionedAttendanceCache(accountId, from, to, cacheEntries
     data.rows.filter((row) => {
       const day = normalizeDate(firstDefinedValue(row, [
         "gy_tracker_date", "tracker.gy_tracker_date", "gy_tracker_login",
+        ...(employeeKpiEvidence ? ["kpiWorkDate","kpiLoginAt"] : []),
       ]));
-      return day && day >= lower && day <= end && day <= to;
+      return employeeKpiEvidence&&!day || Boolean(day && day >= lower && day <= end && day <= to);
     }));
-  return { rows, sourceRows: rows.length, requestCount: 0 };
+  return { rows, sourceRows: rows.length, requestCount: 0, kpiPaginationVerified:parts.every(p=>p.data.kpiPaginationVerified===true) };
 }
 
 function rememberAttendanceCache(key, data) {
@@ -629,6 +631,7 @@ function rememberAttendanceCache(key, data) {
  */
 async function getKronosAttendancePartition({
   kronosAccountId, employeeUids = [], dateFrom, dateTo, forceRefresh = false,
+  employeeKpiEvidence = false, evidencePaths = [], employeeIdentityIds = {},
 } = {}) {
   const accountId = Number(kronosAccountId);
   const from = normalizeDate(dateFrom);
@@ -651,12 +654,16 @@ async function getKronosAttendancePartition({
   }
 
   const startedAt = Date.now();
-  const key = `${accountId}|${from}|${to}`;
-  const cached = forceRefresh ? null : findCoveringAttendance(attendanceCache, accountId, from, to, { cache: true });
+  const paths = employeeKpiEvidence ? [...new Set(evidencePaths)].sort() : [];
+  if (paths.length > 5 || paths.some(p => typeof p !== "string" || !/^\w+(\.\w+){0,3}$/.test(p) || p.split(".").some(k=>["__proto__","constructor","prototype"].includes(k)))) throw Error("INVALID_EMPLOYEE_KPI_EVIDENCE_PATH");
+  const variant = paths.length ? JSON.stringify(paths) : "";
+  const key = `${accountId}|${from}|${to}${variant ? `|${variant}` : ""}`;
+  const cached = forceRefresh ? null : findCoveringAttendance(attendanceCache, accountId, from, to, { cache: true, variant });
   let dataset = cached?.data || null;
   if (!dataset && !forceRefresh) {
-    dataset = findPartitionedAttendanceCache(accountId, from, to);
+    dataset = findPartitionedAttendanceCache(accountId, from, to, attendanceCache, variant, employeeKpiEvidence);
   }
+  if(employeeKpiEvidence&&dataset?.kpiPaginationVerified!==true)dataset=null;
   const cacheStatus = dataset ? (cached ? "HIT" : "PARTITION_CACHE") : null;
   let sharedPending = false;
   let sharedWaitMs = 0;
@@ -667,6 +674,12 @@ async function getKronosAttendancePartition({
     // much slower; completed covering datasets remain reusable.
     let pendingEntry = attendanceInFlight.get(key);
     let pending = pendingEntry?.promise || pendingEntry || null;
+    if (pending && forceRefresh && employeeKpiEvidence && !pendingEntry?.forceRefresh) {
+      // A manual recalculation must not simply reuse a pre-refresh request.
+      // Wait for it to settle so an older completion cannot replace the new cache.
+      try { await pending; } catch { /* retry the requested partition */ }
+      return getKronosAttendancePartition({kronosAccountId,employeeUids,dateFrom,dateTo,forceRefresh,employeeKpiEvidence,evidencePaths,employeeIdentityIds});
+    }
     if (pending) sharedPending = true;
 
     if (!pending) {
@@ -693,6 +706,10 @@ async function getKronosAttendancePartition({
         const first = await requestPage(1);
         const firstInfo = extractPagination(first, 1, OPTIMIZED_ATTENDANCE_LIMIT);
         const totalPages = firstInfo.totalPages;
+        const rawPagination=first?.pagination??first?.data?.pagination;
+        if(totalPages===0 && Number(rawPagination?.totalPages??rawPagination?.total_pages)===0 && Number(rawPagination?.currentPage??rawPagination?.current_page)===1 && firstInfo.totalRecords===0 && !first.data.length){
+          const result={sourceRows:0,rows:[],requestCount:1,kpiPaginationVerified:true};rememberAttendanceCache(key,result);return result;
+        }
         if (
           !Number.isSafeInteger(totalPages) || totalPages < 1 ||
           totalPages > OPTIMIZED_ATTENDANCE_MAX_PAGES
@@ -703,6 +720,12 @@ async function getKronosAttendancePartition({
           );
         }
 
+        const strictPage = (payload, page) => {
+          const m=payload?.pagination??payload?.data?.pagination;
+          const current=Number(m?.currentPage??m?.current_page),pages=Number(m?.totalPages??m?.total_pages),total=Number(m?.totalRecords??m?.total);
+          return current===page&&pages===totalPages&&Number.isSafeInteger(total)&&total>=0&&total===firstInfo.totalRecords;
+        };
+        let kpiPaginationVerified=strictPage(first,1);
         const resultPages = new Array(totalPages);
         resultPages[0] = first.data;
         const pageNumbers = Array.from({ length: totalPages - 1 }, (_, index) => index + 2);
@@ -723,6 +746,7 @@ async function getKronosAttendancePartition({
                 `Kronos attendance returned an empty page ${page} of ${totalPages}.`,
               );
             }
+            if(!strictPage(payload,page))kpiPaginationVerified=false;
             return { page, rows: payload.data };
           },
         );
@@ -759,6 +783,15 @@ async function getKronosAttendancePartition({
           gy_tracker_status: firstDefinedValue(row, [
             "gy_tracker_status", "tracker.gy_tracker_status",
           ]),
+          // Private, bounded scalar evidence for Employee KPI. Never expose raw API payloads.
+          kpiIdentityCodes: ["gy_emp_code", "employee.gy_emp_code", "employee_code", "sibs_id"].map(p=>normalizeTrackerEmployeeUid(getValueByPath(row,p))).filter(Boolean),
+          kpiIdentityIds: ["gy_emp_id", "employee.gy_emp_id", "employee_id"].map(p=>getValueByPath(row,p)).filter(v=>v!=null&&cleanText(v)!=="").map(String),
+          kpiAccountIds: ["gy_acc_id", "gy_account_id", "account_id", "account.gy_acc_id"].map(p=>getValueByPath(row,p)).filter(v=>v!=null&&cleanText(v)!=="").map(String),
+          kpiWorkDate: firstDefinedValue(row,["gy_tracker_date","tracker.gy_tracker_date","tracker_date","work_date"]),
+          kpiLoginAt: firstDefinedValue(row,["gy_tracker_login","tracker.gy_tracker_login","tracker_login","login"]),
+          kpiLogoutAt: firstDefinedValue(row,["gy_tracker_logout","tracker.gy_tracker_logout","tracker_logout","logout"]),
+          kpiStatus: firstDefinedValue(row,["gy_tracker_status","tracker.gy_tracker_status","tracker_status","status"]),
+          kpiMappedValues: captureKpiDurationEvidence(row,paths,trackerDurationCandidatePaths),
           // Audit only: do not silently change the existing presence policy.
           evidence_work_hours: firstDefinedValue(row, ["gy_tracker_wh", "tracker.gy_tracker_wh", "gy_tracker_ath", "tracker.gy_tracker_ath", "worked_hours", "total_hours", "work_hours"]),
         }));
@@ -766,11 +799,12 @@ async function getKronosAttendancePartition({
           sourceRows: allRows.length,
           rows: minimalRows,
           requestCount: totalPages,
+          kpiPaginationVerified:kpiPaginationVerified&&allRows.length===expected,
         };
-        rememberAttendanceCache(key, result);
+        if(!employeeKpiEvidence||result.kpiPaginationVerified)rememberAttendanceCache(key, result);
         return result;
       })();
-      attendanceInFlight.set(key, { promise: pending, from, to });
+      attendanceInFlight.set(key, { promise: pending, from, to, forceRefresh });
       pending.finally(() => attendanceInFlight.delete(key)).catch(() => {});
     }
     const waitStarted = Date.now();
@@ -778,6 +812,7 @@ async function getKronosAttendancePartition({
     if (sharedPending) sharedWaitMs = Date.now() - waitStarted;
   }
 
+  if(employeeKpiEvidence&&dataset.kpiPaginationVerified!==true)failIncompleteAttendance("Kronos attendance pagination is not verified for Employee KPI.","KRONOS_ATTENDANCE_PAGINATION_INVALID");
   const employeeSet = new Set(allowedUids);
   const matching = dataset.rows.filter((row) => {
     const rowAccountId = Number(firstDefinedValue(row, [
@@ -800,8 +835,31 @@ async function getKronosAttendancePartition({
     return day && day >= from && day <= to;
   }).length;
 
+  const normalized = aggregateTrackerEmployeeDays(matching, allowedUids);
+  const unresolvedEmployeeUids = new Set();
+  if (employeeKpiEvidence) {
+    const evidence = new Map();
+    const byInternalId = new Map(Object.entries(employeeIdentityIds).filter(([uid,id])=>employeeSet.has(uid)&&Number.isSafeInteger(Number(id))&&Number(id)>0).map(([uid,id])=>[Number(id),uid]));
+    for (const row of dataset.rows) {
+      const codes=row.kpiIdentityCodes??[], ids=row.kpiIdentityIds??[];
+      const candidates=new Set([...codes.filter(uid=>employeeSet.has(uid)), ...ids.map(id=>byInternalId.get(Number(id))).filter(Boolean)]);
+      if(!candidates.size)continue;
+      const day=normalizeDate(row.kpiWorkDate);
+      if(!day||!Number.isFinite(Date.parse(day))||new Date(Date.parse(day)).toISOString().slice(0,10)!==day){for(const uid of candidates)unresolvedEmployeeUids.add(uid);continue;}
+      if(day<from||day>to)continue;
+      const record={trackerId:row.gy_tracker_id??null,loginAt:row.kpiLoginAt??null,logoutAt:row.kpiLogoutAt??null,status:row.kpiStatus??null,identityCodes:codes,identityIds:ids,accountIds:row.kpiAccountIds??[],mappedValues:row.kpiMappedValues??{}};
+      for(const uid of candidates){const key=`${uid}|${day}`;if(!evidence.has(key))evidence.set(key,[]);evidence.get(key).push(record);}
+    }
+    const byKey = new Map(normalized.map(r=>[`${r.employeeUid}|${r.workDate}`,r]));
+    for(const [key, records] of evidence) {
+      const found=byKey.get(key);
+      if(found) found.employeeKpiEvidence=records;
+      else {const [employeeUid,workDate]=key.split("|");normalized.push({employeeUid,workDate,trackerRowCount:records.length,employeeKpiEvidence:records});}
+    }
+  }
   return {
-    rows: aggregateTrackerEmployeeDays(matching, allowedUids),
+    rows: normalized,
+    ...(employeeKpiEvidence?{employeeKpiUnresolvedEmployeeUids:[...unresolvedEmployeeUids]}:{}),
     sourceRows: sourceRowsForRange,
     accountMatchedRows: matching.length,
     requestCount: cacheStatus || sharedPending ? 0 : dataset.requestCount,
@@ -844,6 +902,7 @@ export async function getKronosOptimizedAttendanceEmployeeDayRows(options = {}) 
     result.rows.push(...data.rows);
     for (const key of ["sourceRows","requestCount","accountMatchedRows"]) result[key] += data[key] || 0;
     result.attendancePartitions.push(...(data.attendancePartitions || []));
+    if(options.employeeKpiEvidence) result.employeeKpiUnresolvedEmployeeUids=[...new Set([...(result.employeeKpiUnresolvedEmployeeUids??[]),...(data.employeeKpiUnresolvedEmployeeUids??[])])];
   }
   result.rows.sort((a,b)=>a.workDate.localeCompare(b.workDate)||a.employeeUid.localeCompare(b.employeeUid));
   return result;
