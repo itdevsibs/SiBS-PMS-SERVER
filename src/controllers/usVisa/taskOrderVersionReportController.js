@@ -1,12 +1,12 @@
 // Comparison is read-only: it runs the existing approved aggregators twice
 // against identical filters, with each Task Order version pinned to an ID.
-import { pmsDb, pmsTables } from '../config/db.js';
-import { readVersionSnapshot, compareVersionSnapshots, listPublishedVersions } from '../services/taskOrderManagement/taskOrderVersionService.js';
-import { getWfmCallKpiDashboard } from '../services/kpi/usVisa/calls/callKpiQueryService.js';
-import { getWfmChatKpiDashboard } from '../services/kpi/usVisa/chats/chatKpiQueryService.js';
-import { VersioningError } from '../services/taskOrderManagement/taskOrderVersionDomain.js';
-import { PINNED_VERSION_COMPARISON_WINDOW, resolveTaskOrderComparisonWindow } from '../services/taskOrderManagement/taskOrderVersionReportFilters.js';
-import { normalizeTaskOrderComparisonSources, unavailableDocumentedAhtReason, UNVERIFIABLE_DOCUMENTED_AHT } from '../services/taskOrderManagement/taskOrderComparisonSources.js';
+import { pmsDb, pmsTables } from '../../config/db.js';
+import { readVersionSnapshot, compareVersionSnapshots, listPublishedVersions } from '../../services/taskOrderManagement/taskOrderVersionService.js';
+import { getWfmCallKpiDashboard } from '../../services/kpi/usVisa/calls/callKpiQueryService.js';
+import { getWfmChatKpiDashboard } from '../../services/kpi/usVisa/chats/chatKpiQueryService.js';
+import { VersioningError } from '../../services/taskOrderManagement/taskOrderVersionDomain.js';
+import { PINNED_VERSION_COMPARISON_WINDOW, resolveTaskOrderComparisonWindow } from '../../services/taskOrderManagement/taskOrderVersionReportFilters.js';
+import { normalizeTaskOrderComparisonSources, unavailableDocumentedAhtReason, UNVERIFIABLE_DOCUMENTED_AHT } from '../../services/taskOrderManagement/taskOrderComparisonSources.js';
 
 
 // Published-version code normalization, KPI metric selection, and error response

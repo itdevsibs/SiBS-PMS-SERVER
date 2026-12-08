@@ -1,10 +1,10 @@
-import { getKronosTokenStatus } from "../services/kronos/kronosTokenService.js";
-import { getCallCenterOperationsAccountsWithMappings } from "../services/kronos/kronosAccountScopeService.js";
+import { getKronosTokenStatus } from "../../services/kronos/kronosTokenService.js";
+import { getCallCenterOperationsAccountsWithMappings } from "../../services/kronos/kronosAccountScopeService.js";
 import {
   getLiveAttendance,
   previewEmployeeAttendance,
   previewEmployeeTrackerHistory,
-} from "../services/kronos/kronosAttendanceService.js";
+} from "../../services/kronos/kronosAttendanceService.js";
 
 function sendControllerError(res, error) {
   const status = Number(error?.status) || 500;

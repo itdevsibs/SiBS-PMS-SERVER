@@ -5,7 +5,7 @@ import {
   createWfmHistoryLog,
   listWfmHistoryLogs,
   purgeAuthHistoryLogs,
-} from "../repositories/historyLogRepository.js";
+} from "../../repositories/historyLogRepository.js";
 
 function getRequestIp(req) {
   return (

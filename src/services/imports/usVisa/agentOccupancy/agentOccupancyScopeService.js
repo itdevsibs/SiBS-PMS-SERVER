@@ -1,3 +1,5 @@
+import { manilaDateKey } from "./heroDashOccupancyImportPolicy.js";
+
 function normalizeUid(value) {
   return String(value || "").trim();
 }
@@ -42,8 +44,34 @@ function isExpectedNonAgent(metadata = {}) {
   return Boolean(employeeAccount && employeeAccount !== "US VISA");
 }
 
-function assignmentApplies(row, assignment) {
+function validDateKey(value) {
+  const key = String(value || "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(key) && Number.isFinite(Date.parse(key + "T00:00:00Z")) && new Date(key + "T00:00:00Z").toISOString().slice(0, 10) === key ? key : null;
+}
+
+function heroDashAssignmentApplies(row, assignment, today) {
+  const from = validDateKey(assignment.actualEffectiveFrom);
+  const to = validDateKey(assignment.effectiveTo);
+  if ((assignment.actualEffectiveFrom && !from) || (assignment.effectiveTo && !to) || (from && to && to < from)) return false;
+  const status = String(assignment.rosterStatus || "").trim().toUpperCase();
+  const userStatus = assignment.kronosUserStatus;
+  const knownInactive = status === "INACTIVE" || (userStatus != null && String(userStatus).trim() !== "0");
+  if (row.report_date_from || row.report_date_to) {
+    const start = validDateKey(row.report_date_from);
+    const end = validDateKey(row.report_date_to);
+    // A historical period needs actual employment dates, not the 1900 fallback.
+    if (!start || !end || start > end || !from || (knownInactive && !to)) return false;
+    return from <= end && (!to || to >= start);
+  }
+  // Undated totals are current-roster evidence only. Never treat isActive:true
+  // from the bulk historical scope query as proof of current employment.
+  return status === "ACTIVE" && !knownInactive &&
+    (!from || from <= today) && (!to || to >= today);
+}
+
+function assignmentApplies(row, assignment, today) {
   if (!assignment?.isActive) return false;
+  if (row.source_system === "HERODASH" && row.data_grain === "AGENT_OCCUPANCY_PERIOD") return heroDashAssignmentApplies(row, assignment, today);
   const from = String(assignment.effectiveFrom || "").slice(0, 10);
   const to = assignment.effectiveTo ? String(assignment.effectiveTo).slice(0, 10) : null;
 
@@ -51,9 +79,7 @@ function assignmentApplies(row, assignment) {
     const rangeFrom = row.report_date_from;
     const rangeTo = row.report_date_to;
     if (!rangeFrom && !rangeTo) {
-      // HeroDash currently has no authoritative reporting period. For these
-      // rows, use active assignments for current eligibility only; the
-      // selected Task Order is applied separately below.
+      // Preserve existing non-HeroDash behavior.
       return true;
     }
     if (!rangeFrom || !rangeTo || !from) return false;
@@ -110,29 +136,50 @@ export function applyOccupancyIdentityAndScope(
   identityResult = {},
   scopeIndex = new Map(),
   employeeMetadataIndex = new Map(),
+  scopeDate = manilaDateKey(),
 ) {
   const result = { ...row };
+  const isHeroDash = result.source_system === "HERODASH" && result.data_grain === "AGENT_OCCUPANCY_PERIOD";
+  if (isHeroDash) {
+    result.source_task_order = null;
+    result.task_order_id = null;
+  }
   const matchStatus = identityResult.matchStatus || "UNMATCHED";
   result.mapping_status = matchStatus;
   result.mapping_method = identityResult.matchMethod || null;
   result.sibs_id = identityResult.employee?.employeeUid || null;
 
   if (matchStatus !== "MATCHED" || !result.sibs_id) {
-    // The selected HeroDash TO is import metadata, not evidence of an employee
-    // roster assignment. Keep source_task_order for traceability, but never
-    // attribute an unresolved employee's occupancy to a canonical Task Order.
+    // Never attribute unresolved identity to a canonical Task Order.
     result.task_order_id = null;
     return result;
   }
 
   const assignments = (scopeIndex.get(normalizeUid(result.sibs_id)) || []).filter((assignment) =>
-    assignmentApplies(result, assignment),
+    assignmentApplies(result, assignment, scopeDate),
   );
+  const metadata = employeeMetadataIndex.get(normalizeUid(result.sibs_id)) || null;
+  if (isHeroDash) {
+    const roles = assignments.map(a => String(a.employeeRole || "").trim().toUpperCase()).filter(Boolean);
+    const knownNonAgent = roles.some(role => ["TEAM_LEADER", "MANAGER", "SENIOR_MANAGER"].includes(role));
+    const knownAgent = roles.includes("AGENT");
+    const currentMetadataNonAgent = (!result.report_date_from || result.report_date_to >= scopeDate) && metadata && isExpectedNonAgent(metadata);
+    if (knownNonAgent || currentMetadataNonAgent) {
+      result.mapping_status = knownNonAgent && knownAgent ? "OUT_OF_SCOPE" : "EXCLUDED_NON_AGENT";
+      if (result.mapping_status === "EXCLUDED_NON_AGENT") result.occupancy_exclusion = { employeeName: metadata?.employeeName || null, employeeAccount: metadata?.employeeAccount || null };
+      return result;
+    }
+    // An explicitly unresolved organizational role cannot prove agent scope.
+    if (roles.some(role => role !== "AGENT")) {
+      result.mapping_status = "OUT_OF_SCOPE";
+      return result;
+    }
+  }
   const sourceTaskOrder = normalizeTaskOrder(result.task_order_id || result.source_task_order);
   const matchingTaskOrderAssignments = sourceTaskOrder
     ? assignments.filter((assignment) => normalizeTaskOrder(assignment.taskOrderId) === sourceTaskOrder)
     : assignments;
-  // When no TO was selected (FuseCom/FuseNet), do not arbitrarily choose the
+  // When no TO was selected, do not arbitrarily choose the
   // first assignment if a person has multiple active Task Orders on this date.
   const uniqueTaskOrders = [...new Set(matchingTaskOrderAssignments
     .map((assignment) => normalizeTaskOrder(assignment.taskOrderId))
@@ -145,8 +192,6 @@ export function applyOccupancyIdentityAndScope(
     // Both ordinary out-of-scope and expected non-agent records are retained
     // without a Task Order. Do this before the early return for non-agents.
     result.task_order_id = null;
-    const metadata = employeeMetadataIndex.get(normalizeUid(result.sibs_id)) || null;
-
     if (assignments.length === 0 && metadata && isExpectedNonAgent(metadata)) {
       result.mapping_status = "EXCLUDED_NON_AGENT";
       result.occupancy_exclusion = {

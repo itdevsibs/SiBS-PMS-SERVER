@@ -1,3 +1,4 @@
+import { captureKpiDurationEvidence, scheduleDurationCandidatePaths } from "../../services/kronos/kronosEmployeeKpiDurationEvidence.js";
 import { getKronosApiResponse } from "../../services/kronos/kronosApiClient.js";
 import { findUsVisaRosterEmployeeUids } from "../usVisa/employees/usVisaEmployeeScopeRepository.js";
 import { cleanKronosEmployeeName, getKronosEmployeeNameFromRow } from "../../services/kronos/kronosAttendanceEmployeeNames.js";
@@ -18,6 +19,9 @@ const SCHEDULE_MAX_ATTEMPTS = 3;
 const SCHEDULE_RETRY_DELAY_MS = 250;
 const DIRECTORY_CACHE_MS = 2 * 60 * 1000;
 const SCHEDULE_CACHE_MS = 60 * 1000;
+// KPI may reuse verified successful schedule reads while retrying other sources.
+// The ordinary Attendance Sheet retains its original one-minute freshness policy.
+const KPI_SCHEDULE_CACHE_MS = 5 * 60 * 1000;
 const directoryCache = new Map();
 const scheduleCache = new Map();
 
@@ -27,7 +31,7 @@ export function clearKronosAttendanceSheetSourceCaches({ workDate } = {}) {
   // Target the selected date rather than dropping every account's schedule cache.
   for (const key of scheduleCache.keys()) {
     const parts = key.split("|");
-    if (parts.length === 3 && parts[1] <= workDate && parts[2] >= workDate) {
+    if (parts.length >= 3 && parts[1] <= workDate && parts[2] >= workDate) {
       scheduleCache.delete(key);
     }
   }
@@ -164,6 +168,7 @@ async function fetchAllSchedulePages(employee, dateFrom, dateTo) {
   let expectedTotal = null;
   let requestCount = 0;
   let retryCount = 0;
+  let kpiPaginationVerified = true;
 
   for (let page = 1; page <= MAX_API_PAGES; page += 1) {
     let payload = null;
@@ -204,6 +209,7 @@ async function fetchAllSchedulePages(employee, dateFrom, dateTo) {
     if (expectedTotal !== null && Number.isFinite(result.total) && result.total !== expectedTotal) {
       throw scheduleSourceError(`Kronos employee ${employee.employeeUid} schedule row count changed while reading.`);
     }
+    if(!Number.isSafeInteger(result.total)||result.total<0)kpiPaginationVerified=false;
     expectedPages = result.pages;
     if (Number.isFinite(result.total)) expectedTotal ??= result.total;
     rows.push(...result.rows);
@@ -214,7 +220,7 @@ async function fetchAllSchedulePages(employee, dateFrom, dateTo) {
           `Incomplete Kronos employee ${employee.employeeUid} schedules: received ${rows.length} of ${expectedTotal} rows.`,
         );
       }
-      return { rows, requestCount, retryCount };
+      return { rows, requestCount, retryCount, kpiPaginationVerified:kpiPaginationVerified&&rows.length===expectedTotal };
     }
     if (result.rows.length === 0) {
       throw scheduleSourceError(`Kronos employee ${employee.employeeUid} schedules returned an empty intermediate page.`);
@@ -318,7 +324,7 @@ function mergeEmployeeCandidate(map, employee, { preferIncoming = false } = {}) 
   });
 }
 
-function normalizeSchedule(row, employee, dateFrom, dateTo) {
+function normalizeSchedule(row, employee, dateFrom, dateTo, evidencePaths = []) {
   const schedDay = dateOnly(getField(row, [
     "gy_sched_day", "schedule.gy_sched_day", "sched_day", "schedule_date", "work_date",
   ]));
@@ -343,29 +349,45 @@ function normalizeSchedule(row, employee, dateFrom, dateTo) {
     schedLogin: getField(row, ["gy_sched_login", "schedule.gy_sched_login", "sched_login"]),
     schedLogout: getField(row, ["gy_sched_logout", "schedule.gy_sched_logout", "sched_logout"]),
     scheduleId: positiveId(getField(row, ["gy_sched_id", "schedule.gy_sched_id"])),
+    // Internal cache provenance; removed from the existing Attendance Sheet projection.
+    employeeKpiEvidence: {
+      identityCodes: ["gy_emp_code","employee.gy_emp_code","employee_code","schedule.gy_emp_code","gy_sched_emp_code","user_code"].map(p=>normalizeEmployeeUid(getField(row,[p])).toUpperCase()).filter(Boolean),
+      identityIds: ["gy_emp_id","schedule.gy_emp_id","employee_id","schedule.employee_id","employee.gy_emp_id"].map(p=>getField(row,[p])).filter(v=>v!=null).map(String),
+      accountIds: ["gy_acc_id","gy_account_id","account_id","account.gy_acc_id"].map(p=>getField(row,[p])).filter(v=>v!=null).map(String),
+      rawMode, mappedValues:captureKpiDurationEvidence(row,evidencePaths,scheduleDurationCandidatePaths)
+    },
   };
 }
 
-async function getEmployeeSchedules(employee, dateFrom, dateTo) {
-  const key = `${employee.employeeUid}|${dateFrom}|${dateTo}`;
+async function getEmployeeSchedules(employee, dateFrom, dateTo, {forceRefresh=false,evidencePaths=[],employeeKpiEvidence=false}={}) {
+  const variant=evidencePaths.length?`|${JSON.stringify(evidencePaths)}`:"";
+  const key = `${employee.employeeUid}|${dateFrom}|${dateTo}${variant}`;
   const existing = scheduleCache.get(key);
-  if (existing && existing.expiresAt > Date.now()) {
-    return { ...(await existing.promise), cacheHit: true };
+  const identity=String(employee.gyEmpId??'');
+  const reusable=existing && (!employeeKpiEvidence || (identity && existing.identity===identity));
+  if (!forceRefresh && reusable && (existing.pending || (employeeKpiEvidence?existing.kpiExpiresAt:existing.expiresAt)>Date.now())) {
+    const cached=await existing.promise;
+    if(!employeeKpiEvidence||cached.kpiPaginationVerified===true)return {...cached,requestCount:0,retryCount:0,cacheHit:true,sourceExpiresAt:employeeKpiEvidence?existing.kpiExpiresAt:existing.expiresAt};
   }
 
   const promise = (async () => {
     const fetched = await fetchAllSchedulePages(employee, dateFrom, dateTo);
     return {
-      schedules: fetched.rows.map((row) => normalizeSchedule(row, employee, dateFrom, dateTo)),
+      schedules: fetched.rows.map((row) => normalizeSchedule(row, employee, dateFrom, dateTo, evidencePaths)),
       requestCount: fetched.requestCount,
       retryCount: fetched.retryCount,
+      kpiPaginationVerified: fetched.kpiPaginationVerified,
     };
   })();
-  scheduleCache.set(key, { promise, expiresAt: Date.now() + SCHEDULE_CACHE_MS });
+  const entry={promise,identity,pending:true,expiresAt:Date.now()+SCHEDULE_CACHE_MS,kpiExpiresAt:0};
+  scheduleCache.set(key,entry);
 
   try {
     const result = await promise;
-    return { ...result, cacheHit: false };
+    entry.pending=false;
+    // Extend only validated KPI evidence, never the ordinary sheet's TTL.
+    entry.kpiExpiresAt=result.kpiPaginationVerified===true?Date.now()+KPI_SCHEDULE_CACHE_MS:0;
+    return { ...result, cacheHit: false,sourceExpiresAt:employeeKpiEvidence?entry.kpiExpiresAt:entry.expiresAt };
   } catch (error) {
     if (scheduleCache.get(key)?.promise === promise) scheduleCache.delete(key);
     throw error;
@@ -413,6 +435,7 @@ export async function getKronosAttendanceSheetScheduleData({
   includeAccountPopulation = true,
   verifiedRosterUids = null, // Attendance Sheet-only roster snapshot
   verifiedRosterNamedUids = [], // Ledger names are authoritative in the sheet, not cached here.
+  employeeKpiEvidence = false, evidencePaths = [], forceRefresh = false,
   dateFrom,
   dateTo,
 } = {}) {
@@ -421,6 +444,8 @@ export async function getKronosAttendanceSheetScheduleData({
     return emptyScheduleResult();
   }
 
+  const paths = employeeKpiEvidence ? [...new Set(evidencePaths)].sort() : [];
+  if(paths.length>5||paths.some(p=>typeof p!=="string"||!/^\w+(\.\w+){0,3}$/.test(p)||p.split(".").some(k=>["__proto__","constructor","prototype"].includes(k)))) throw Error("INVALID_EMPLOYEE_KPI_EVIDENCE_PATH");
   const isUsVisa = isUsVisaAccount(accountName);
   const strictRoster = isUsVisa && Array.isArray(verifiedRosterUids);
   const rosterUids = isUsVisa
@@ -575,7 +600,8 @@ export async function getKronosAttendanceSheetScheduleData({
     SCHEDULE_FETCH_CONCURRENCY,
     async (employee) => {
       try {
-        const result = await getEmployeeSchedules(employee, dateFrom, dateTo);
+        const result = await getEmployeeSchedules(employee, dateFrom, dateTo, {forceRefresh,evidencePaths:paths,employeeKpiEvidence});
+        if(employeeKpiEvidence&&result.kpiPaginationVerified!==true)throw scheduleSourceError("Schedule pagination is not verified for Employee KPI.");
         return { employee, ...result, error: null };
       } catch (error) {
         const stats = error?.attendanceSheetScheduleStats || {};
@@ -592,11 +618,13 @@ export async function getKronosAttendanceSheetScheduleData({
   );
 
   const byEmployeeDay = new Map();
+  const employeeKpiScheduleVersions=[];
   for (const result of results) {
     for (const cachedSchedule of result.schedules) {
       // The cached schedule may have been loaded for another account before a transfer.
       // Keep its times, but use the currently verified candidate metadata for this sheet.
       const schedule = strictRoster ? { ...cachedSchedule, employeeUid: result.employee.employeeUid, gyEmpCode: result.employee.gyEmpCode, employeeName: cleanKronosEmployeeName(result.employee.employeeName, accountName) || cleanKronosEmployeeName(cachedSchedule.employeeName, accountName) || "", employeeRole: result.employee.employeeRole || null, kronosAccountId: result.employee.kronosAccountId } : cachedSchedule;
+      if(employeeKpiEvidence) employeeKpiScheduleVersions.push(schedule);
       const key = `${schedule.employeeUid}|${schedule.schedDay}`;
       const existing = byEmployeeDay.get(key);
       // The Attendance Sheet has one row per employee/day. For duplicate schedule
@@ -628,6 +656,7 @@ export async function getKronosAttendanceSheetScheduleData({
     scheduleFailures: scheduleFailures.length,
     scheduleCacheHits: results.filter((result) => result.cacheHit).length,
     scheduleCacheMisses: results.filter((result) => !result.cacheHit).length,
+    ...(employeeKpiEvidence?{scheduleRemainingTtlMs:results.some(r=>!r.error&&Number.isFinite(r.sourceExpiresAt))?Math.max(0,Math.min(...results.filter(r=>!r.error&&Number.isFinite(r.sourceExpiresAt)).map(r=>r.sourceExpiresAt))-Date.now()):null}:{}),
   };
 
   // Explicit code-matched directory names, including employees with no schedule.
@@ -643,7 +672,7 @@ export async function getKronosAttendanceSheetScheduleData({
   }
 
   return {
-    schedules: [...byEmployeeDay.values()],
+    schedules: employeeKpiEvidence ? employeeKpiScheduleVersions : [...byEmployeeDay.values()].map(({employeeKpiEvidence: _private, ...schedule})=>schedule),
     teamLeaders,
     directoryEmployeeNames: [...directoryEmployeeNames].map(([employeeUid, employeeName]) => ({
       employeeUid, employeeName,

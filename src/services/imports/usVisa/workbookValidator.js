@@ -323,7 +323,7 @@ const FUSENET_AGENT_OCCUPANCY_SHEET_RULES = [
 ];
 
 const HERODASH_AGENT_OCCUPANCY_REQUIRED_HEADERS = [
-  ["Agent Name", "Agent name", "Agent"],
+  ["Agent Name", "Agent name", "Agent", "Agent login"],
   "Productive login",
   "Available / Idle time",
   "Lunch time",

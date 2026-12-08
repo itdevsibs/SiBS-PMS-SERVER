@@ -30,7 +30,7 @@ import {
 import { extractAgentOccupancyWorkbookMetadata } from "../agentOccupancy/agentOccupancyWorkbookMetadata.js";
 import { durationCell } from "./activitySourceValues.js";
 import { mapAgentActivityIdentity, mapAgentActivityRow } from "./agentActivityMapper.js";
-import { validateCanonicalAgentActivityRow } from "./agentActivityValidator.js";
+import { agentActivityValidationErrors } from "./agentActivityValidator.js";
 
 function normalizeTaskOrder(value) {
   const match = String(value || "").toUpperCase().match(/\bTO\s*([0-9]+)\b/);
@@ -294,9 +294,8 @@ async function processActivitySheet({
   for (const row of preparedRows) {
     if (grain === "AGENT_ACTIVITY_INTERVAL") applyIdentityAndScope(row.mappedRow, row.identityMatch, scopeIndex);
     else { row.mappedRow.mapping_status = row.identityMatch.matchStatus || "UNMATCHED"; row.mappedRow.mapping_method = row.identityMatch.matchMethod || null; row.mappedRow.sibs_id = row.identityMatch.matchStatus === "MATCHED" ? row.identityMatch.employee?.employeeUid || null : null; }
-    const validation = validateCanonicalAgentActivityRow(row.mappedRow, grain);
-    row.validationErrors = validation.errors;
-    row.isValid = row.conversionErrors.length === 0 && validation.errors.length === 0;
+    row.validationErrors = agentActivityValidationErrors(row.mappedRow, grain, row.conversionErrors);
+    row.isValid = row.conversionErrors.length === 0 && row.validationErrors.length === 0;
     row.rowHash = createAgentActivityIdentityHash(row.mappedRow);
     row.contentHash = createAgentActivityContentHash(row.mappedRow);
   }

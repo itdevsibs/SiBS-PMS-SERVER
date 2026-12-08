@@ -22,6 +22,7 @@ test('Kronos schedule enrichment uses code-matched directory names even with exi
   const nameSource = fs.readFileSync(path.resolve(here, './kronosAttendanceEmployeeNames.js'), 'utf8');
   const mod = new vm.SourceTextModule(repoSource, { identifier: 'repository' });
   const namesMod = new vm.SourceTextModule(nameSource, { identifier: 'names' });
+  const durationMod = new vm.SourceTextModule(fs.readFileSync(path.resolve(here, './kronosEmployeeKpiDurationEvidence.js'), 'utf8'), {identifier:'durationEvidence'});
   const calls = [];
   const mockKronos = new vm.SyntheticModule(['getKronosApiResponse'], function () {
     this.setExport('getKronosApiResponse', async (endpoint, { params }) => {
@@ -51,6 +52,7 @@ test('Kronos schedule enrichment uses code-matched directory names even with exi
   });
   await mod.link((specifier) => {
     if (specifier.includes('kronosAttendanceEmployeeNames.js')) return namesMod;
+    if (specifier.includes('kronosEmployeeKpiDurationEvidence.js')) return durationMod;
     if (specifier.includes('kronosApiClient.js')) return mockKronos;
     if (specifier.includes('usVisaEmployeeScopeRepository.js')) return mockRoster;
     throw new Error(`Unexpected module import: ${specifier}`);

@@ -39,6 +39,13 @@ function mapScopeAssignment(row = {}) {
     effectiveFrom: row.effective_from || "1900-01-01",
     effectiveTo: row.effective_to || null,
     isActive: true,
+    // Only the HeroDash occupancy bulk lookup requests supplemental evidence.
+    ...(Object.hasOwn(row, "actual_effective_from") ? {
+      actualEffectiveFrom: row.actual_effective_from || null,
+      rosterStatus: row.roster_status || null,
+      kronosUserStatus: row.kronos_user_status ?? null,
+      employeeRole: row.employee_role || null,
+    } : {}),
     createdAt: row.created_at || null,
     updatedAt: row.updated_at || null,
   };
@@ -69,7 +76,7 @@ function buildCurrentOrDateClause(productionDate) {
 // reporting line. They are not time-effective history. Never retroactively use
 // them for a date-scoped historical upload/report; keep the curated legacy
 // names for that scenario until dated hierarchy snapshots exist.
-function scopeSelectSql({ useVerifiedHierarchy = true } = {}) {
+function scopeSelectSql({ useVerifiedHierarchy = true, includeOccupancyEvidence = false } = {}) {
   const verifiedTeamLeader = useVerifiedHierarchy
     ? "NULLIF(TRIM(l.team_leader_sibs_id), '')"
     : "NULL";
@@ -115,6 +122,10 @@ function scopeSelectSql({ useVerifiedHierarchy = true } = {}) {
       ) AS operations_manager_uid,
       COALESCE(l.us_visa_join_date, '1900-01-01') AS effective_from,
       l.us_visa_departure_date AS effective_to,
+      ${includeOccupancyEvidence ? `DATE_FORMAT(l.us_visa_join_date, '%Y-%m-%d') AS actual_effective_from,
+      UPPER(TRIM(COALESCE(l.status, ''))) AS roster_status,
+      l.kronos_user_status,
+      l.organizational_role AS employee_role,` : ""}
       l.created_at,
       l.updated_at
     FROM ${pmsTables.usVisaEmployeeLedger} l
@@ -215,7 +226,7 @@ export function mapUsVisaEmployeeScopeAssignment(row = {}) {
  * window for the requested employees. The occupancy service applies the source
  * production/reporting date itself, which preserves back-dated upload behavior.
  */
-export async function findScopeAssignmentsByEmployeeUids(employeeUids = []) {
+export async function findScopeAssignmentsByEmployeeUids(employeeUids = [], { includeOccupancyEvidence = false } = {}) {
   const normalizedUids = [
     ...new Set(employeeUids.map(normalizeUid).filter(Boolean)),
   ];
@@ -225,7 +236,7 @@ export async function findScopeAssignmentsByEmployeeUids(employeeUids = []) {
   const placeholders = normalizedUids.map(() => "?").join(", ");
   const [rows] = await pmsDb.query(
     `
-      ${scopeSelectSql({ useVerifiedHierarchy: false })}
+      ${scopeSelectSql({ useVerifiedHierarchy: false, includeOccupancyEvidence })}
       WHERE TRIM(l.sibs_id) IN (${placeholders})
       ORDER BY l.sibs_id ASC, l.us_visa_join_date DESC, l.id DESC
     `,

@@ -1,3 +1,4 @@
+import { invalidateEmployeeKpiCache } from "../../services/cache/employeeKpiCacheService.js";
 import { invalidateWfmImportedKpiCache } from "../../services/cache/wfmImportedKpiCacheService.js";
 // Thin HTTP controller for US VISA raw import uploads.
 import fs from "fs/promises";
@@ -372,6 +373,8 @@ export async function uploadUsVisaImport(req, res) {
     }
 
     if (result.batch?.status === "FAILED") {
+      // A failed batch can have committed chunks, especially email versions.
+      invalidateEmployeeKpiCache("IMPORT");
       failImportProgress(progressToken, {
         message: getFatalMessage(result),
       });
@@ -384,6 +387,7 @@ export async function uploadUsVisaImport(req, res) {
     }
 
     invalidateWfmImportedKpiCache();
+    invalidateEmployeeKpiCache("IMPORT");
 
     completeImportProgress(progressToken, {
       message: "Import completed successfully.",
@@ -403,6 +407,8 @@ export async function uploadUsVisaImport(req, res) {
       ...(result.workbookValidation?.sheets?.some(sheet=>sheet.coverage) ? { sheetCoverage: result.workbookValidation.sheets.map(sheet=>({sheetName:sheet.sheetName,dataGrain:sheet.dataGrain,...sheet.coverage})) } : {}),
     });
   } catch (error) {
+    // An unexpected import error may have occurred after source writes.
+    invalidateEmployeeKpiCache("IMPORT");
     console.error("POST /api/us-visa/imports error:", {
       message: error.message,
       code: error.code,

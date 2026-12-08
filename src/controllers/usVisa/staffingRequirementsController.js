@@ -1,14 +1,14 @@
 import {
   listStaffingRequirements, listStaffingRequirementHistory, listStaffingTaskOrders,
-} from '../repositories/usVisa/staffingRequirementsRepository.js';
+} from '../../repositories/usVisa/staffingRequirementsRepository.js';
 import {
   assertDateRange, validateAndSaveRequirements, validateAndDeleteRequirements,
-} from '../services/kpi/usVisa/staffing/staffingRequirementService.js';
-import { normalizeUsVisaTaskOrderId } from '../config/usVisaTaskOrders.js';
-import { resolveUsVisaOrgScope } from '../services/usVisa/usVisaOrgScopeService.js';
-import { getStaffingHeadcountForDashboard } from '../services/kpi/usVisa/staffing/staffingHeadcountQueryService.js';
-import { clearAbsenteeismCache } from '../services/cache/absenteeismCacheService.js';
-import { staffingAuditActorCode } from '../services/kpi/usVisa/staffing/staffingAuditActorCodes.js';
+} from '../../services/kpi/usVisa/staffing/staffingRequirementService.js';
+import { normalizeUsVisaTaskOrderId } from '../../config/usVisaTaskOrders.js';
+import { resolveUsVisaOrgScope } from '../../services/usVisa/usVisaOrgScopeService.js';
+import { getStaffingHeadcountForDashboard } from '../../services/kpi/usVisa/staffing/staffingHeadcountQueryService.js';
+import { clearAbsenteeismCache } from '../../services/cache/absenteeismCacheService.js';
+import { staffingAuditActorCode } from '../../services/kpi/usVisa/staffing/staffingAuditActorCodes.js';
 
 function respondError(res, error) {
   if (error?.status === 403) return res.status(403).json({ success: false, code: error.code, message: error.message });

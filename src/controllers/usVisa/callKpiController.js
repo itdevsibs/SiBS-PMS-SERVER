@@ -1,22 +1,25 @@
-import { getDocumentedAhtReport } from "../services/kpi/usVisa/calls/documentedAhtReportService.js";
-import { invalidateWfmImportedKpiCache, readCachedWfmImportedKpi } from "../services/cache/wfmImportedKpiCacheService.js";
-import { getCountryOwnedReportScope } from "../services/kpi/usVisa/calls/countryOwnedReportScope.js";
-import { getSkillStatisticsTaskOrderCountryScope } from "../services/kpi/usVisa/calls/skillStatisticsTaskOrderScope.js";
-import { readVersionSnapshot, getPublishedVersion } from "../services/taskOrderManagement/taskOrderVersionService.js";
-import { buildTaskOrderFilterMetadata, validateTaskOrderReportScope } from "../services/taskOrderManagement/taskOrderFilterResolver.js";
-import { pmsDb, pmsTables } from "../config/db.js";
+import { clearOccupancyCache } from "../../services/cache/occupancyCacheService.js";
+import { clearUtilizationCache } from "../../services/cache/utilizationCacheService.js";
+import { clearAbsenteeismCache } from "../../services/cache/absenteeismCacheService.js";
+import { getDocumentedAhtReport } from "../../services/kpi/usVisa/calls/documentedAhtReportService.js";
+import { invalidateWfmImportedKpiCache, readCachedWfmImportedKpi } from "../../services/cache/wfmImportedKpiCacheService.js";
+import { getCountryOwnedReportScope } from "../../services/kpi/usVisa/calls/countryOwnedReportScope.js";
+import { getSkillStatisticsTaskOrderCountryScope } from "../../services/kpi/usVisa/calls/skillStatisticsTaskOrderScope.js";
+import { readVersionSnapshot, getPublishedVersion } from "../../services/taskOrderManagement/taskOrderVersionService.js";
+import { buildTaskOrderFilterMetadata, validateTaskOrderReportScope } from "../../services/taskOrderManagement/taskOrderFilterResolver.js";
+import { pmsDb, pmsTables } from "../../config/db.js";
 import {
   listImportBatches,
   getBatchById,
   deleteBatchById,
-} from "../repositories/usVisa/imports/usVisaImportBatchRepository.js";
-import { getWfmCallKpiDashboard } from "../services/kpi/usVisa/calls/callKpiQueryService.js";
-import { getUsVisaTaskOrderCountries } from "../services/kpi/usVisa/calls/taskOrderFilter.js";
-import { getActiveSkillStatisticsCountryScopes } from "../services/kpi/usVisa/calls/skillStatisticsTaskOrderScope.js";
-import { getSkillKpiDateBounds } from "../repositories/usVisa/skillStatistics/usVisaSkillStatisticsKpiRepository.js";
+} from "../../repositories/usVisa/imports/usVisaImportBatchRepository.js";
+import { getWfmCallKpiDashboard } from "../../services/kpi/usVisa/calls/callKpiQueryService.js";
+import { getUsVisaTaskOrderCountries } from "../../services/kpi/usVisa/calls/taskOrderFilter.js";
+import { getActiveSkillStatisticsCountryScopes } from "../../services/kpi/usVisa/calls/skillStatisticsTaskOrderScope.js";
+import { getSkillKpiDateBounds } from "../../repositories/usVisa/skillStatistics/usVisaSkillStatisticsKpiRepository.js";
 import { getSkillStatisticsCallsReportData,
-  getDistinctSkillStatisticsSkillsByCountry } from "../repositories/usVisa/skillStatistics/usVisaSkillStatisticsCallsReportRepository.js";
-import { getDistinctChatSkillsByCountry } from "../repositories/usVisa/chats/usVisaChatKpiRepository.js";
+  getDistinctSkillStatisticsSkillsByCountry } from "../../repositories/usVisa/skillStatistics/usVisaSkillStatisticsCallsReportRepository.js";
+import { getDistinctChatSkillsByCountry } from "../../repositories/usVisa/chats/usVisaChatKpiRepository.js";
 
 const BAD_REQUEST_CODES = new Set([
   "INVALID_CUSTOM_DATE_RANGE",
@@ -256,6 +259,11 @@ export async function deleteWfmImportedFile(req, res) {
 
     await deleteBatchById(batch.id);
     invalidateWfmImportedKpiCache();
+    if (/AGENT_OCCUPANCY/i.test(String(batch.importProfileCode || ""))) {
+      clearOccupancyCache();
+      clearUtilizationCache();
+      clearAbsenteeismCache();
+    }
 
     return res.json({
       success: true,
