@@ -39,7 +39,7 @@ export function classifyAttendanceSheetRow(row, { today, scheduleFailed = false,
 
 export function summarizeAttendanceSheet(rows) {
   const summary = { totalEmployees: rows.length, scheduledToWork: 0, present: 0, scheduledPresent: 0,
-    absent: 0, plannedLeave: 0, unplannedLeave: 0, leaveUnavailable: 0, absenceIncludingUnplannedLeave: 0, absenceIncludingUnplannedLeaveRate: null, restDay: 0, noSchedule: 0, pending: 0, scheduleUnavailable: 0, attendanceUnavailable: 0, incomplete: 0,
+    absent: 0, plannedLeave: 0, unplannedLeave: 0, pendingLeaveApproval: 0, leaveCoverageReview: 0, leaveUnavailable: 0, absenceIncludingUnplannedLeave: 0, absenceIncludingUnplannedLeaveRate: null, restDay: 0, noSchedule: 0, pending: 0, scheduleUnavailable: 0, attendanceUnavailable: 0, incomplete: 0,
     scheduledUnconfirmed: 0, unscheduledPresent: 0, attendanceRate: null, absenceRate: null };
   for (const row of rows) {
     const working = row.scheduleState === "WORKING";
@@ -55,6 +55,8 @@ export function summarizeAttendanceSheet(rows) {
     if (row.attendanceState === "ABSENT") summary.absent++;
     if (row.attendanceState === "PLANNED_LEAVE") summary.plannedLeave++;
     if (row.attendanceState === "UNPLANNED_LEAVE") summary.unplannedLeave++;
+    if (row.attendanceState === "PENDING_LEAVE_APPROVAL") summary.pendingLeaveApproval++;
+    if (row.attendanceState === "LEAVE_COVERAGE_REVIEW") summary.leaveCoverageReview++;
     if (row.attendanceState === "LEAVE_UNAVAILABLE") summary.leaveUnavailable++;
     if (row.attendanceState === "PENDING") summary.pending++;
     if (row.attendanceState === "INCOMPLETE") summary.incomplete++;
@@ -69,7 +71,7 @@ export function summarizeAttendanceSheet(rows) {
   return summary;
 }
 
-export const ATTENDANCE_SHEET_FILTERS = new Set(["all", "scheduled", "present", "absent", "plannedLeave", "unplannedLeave", "leaveUnavailable", "restDay", "noSchedule", "pending", "scheduleUnavailable", "incomplete"]);
+export const ATTENDANCE_SHEET_FILTERS = new Set(["all", "scheduled", "present", "absent", "plannedLeave", "unplannedLeave", "pendingLeaveApproval", "leaveCoverageReview", "leaveUnavailable", "restDay", "noSchedule", "pending", "scheduleUnavailable", "incomplete"]);
 export function matchesAttendanceSheetFilter(row, filter) {
   switch (filter) {
     case "scheduled": return row.scheduleState === "WORKING";
@@ -77,6 +79,8 @@ export function matchesAttendanceSheetFilter(row, filter) {
     case "absent": return row.attendanceState === "ABSENT";
     case "plannedLeave": return row.attendanceState === "PLANNED_LEAVE";
     case "unplannedLeave": return row.attendanceState === "UNPLANNED_LEAVE";
+    case "pendingLeaveApproval": return row.attendanceState === "PENDING_LEAVE_APPROVAL";
+    case "leaveCoverageReview": return row.attendanceState === "LEAVE_COVERAGE_REVIEW";
     case "leaveUnavailable": return row.attendanceState === "LEAVE_UNAVAILABLE";
     case "restDay": return row.scheduleState === "REST_DAY";
     case "noSchedule": return row.scheduleState === "NO_SCHEDULE";

@@ -3,6 +3,13 @@ import { pmsDb, pmsTables } from "../../../config/db.js";
 import { normalizeIssueCategory, categoryForImportIssue } from "../../../services/imports/usVisa/importIssueClassification.js";
 import { encodeEmployeeMappingGroupKey } from "../../../services/imports/usVisa/employeeMappingGroupKey.js";
 
+// Preserve original import warnings; exclude only actively resolved employee identity issues.
+export const unresolvedIssue = (alias = "e") => `(NOT (${alias}.error_type='EMPLOYEE_MAPPING' AND ${alias}.error_code<>'EMPLOYEE_OUT_OF_SCOPE') OR NOT EXISTS (
+ SELECT 1 FROM ${pmsTables.usVisaEmployeeMappingResolutions} mr
+ WHERE mr.batch_id=${alias}.batch_id AND mr.raw_import_row_id=${alias}.raw_row_id AND mr.reversed_at IS NULL
+ AND CAST(UPPER(TRIM(REGEXP_REPLACE(COALESCE(mr.source_column,''),'[[:space:]]+',' '))) AS BINARY)=CAST(UPPER(TRIM(REGEXP_REPLACE(COALESCE(${alias}.column_name,''),'[[:space:]]+',' '))) AS BINARY)
+ AND CAST(UPPER(TRIM(REGEXP_REPLACE(COALESCE(mr.source_identity,''),'[[:space:]]+',' '))) AS BINARY)=CAST(UPPER(TRIM(REGEXP_REPLACE(COALESCE(${alias}.raw_value,''),'[[:space:]]+',' '))) AS BINARY)))`;
+
 function serializeRawValue(value) {
   if (value === undefined || value === null) {
     return null;
@@ -149,17 +156,17 @@ export async function getImportIssueSummariesByBatchIds(batchIds = []) {
   const rowKey = `CONCAT(COALESCE(sheet_name, ''), ':', COALESCE(CAST(excel_row_number AS CHAR), CONCAT('raw-', COALESCE(CAST(raw_row_id AS CHAR), CONCAT('issue-', id)))))`;
   const [rows] = await pmsDb.query(`
     SELECT batch_id,
-      COUNT(DISTINCT CASE WHEN error_type IN ('EMPLOYEE_MAPPING', 'TASK_ORDER_MAPPING') THEN ${rowKey} END) AS mapping_rows,
-      COUNT(DISTINCT CASE WHEN error_type = 'EMPLOYEE_MAPPING' AND error_code <> 'EMPLOYEE_OUT_OF_SCOPE' THEN ${rowKey} END) AS employee_mapping_rows,
+      COUNT(DISTINCT CASE WHEN (error_type IN ('EMPLOYEE_MAPPING', 'TASK_ORDER_MAPPING')) AND ${unresolvedIssue()} THEN ${rowKey} END) AS mapping_rows,
+      COUNT(DISTINCT CASE WHEN (error_type = 'EMPLOYEE_MAPPING' AND error_code <> 'EMPLOYEE_OUT_OF_SCOPE') AND ${unresolvedIssue()} THEN ${rowKey} END) AS employee_mapping_rows,
       COUNT(DISTINCT CASE WHEN error_type = 'TASK_ORDER_MAPPING' AND error_code LIKE 'EMAIL_%' THEN ${rowKey} END) AS email_country_rows,
-      COUNT(DISTINCT CASE WHEN error_type = 'EMPLOYEE_MAPPING' AND error_code <> 'EMPLOYEE_OUT_OF_SCOPE' THEN ${rowKey} END) AS unmapped_rows,
+      COUNT(DISTINCT CASE WHEN (error_type = 'EMPLOYEE_MAPPING' AND error_code <> 'EMPLOYEE_OUT_OF_SCOPE') AND ${unresolvedIssue()} THEN ${rowKey} END) AS unmapped_rows,
       COUNT(DISTINCT CASE WHEN error_type = 'TASK_ORDER_MAPPING' OR error_code = 'EMPLOYEE_OUT_OF_SCOPE' THEN ${rowKey} END) AS unassigned_task_order_rows,
-      SUM(CASE WHEN error_type IN ('EMPLOYEE_MAPPING', 'TASK_ORDER_MAPPING') THEN 1 ELSE 0 END) AS mapping_issue_count,
+      SUM(CASE WHEN (error_type IN ('EMPLOYEE_MAPPING', 'TASK_ORDER_MAPPING')) AND ${unresolvedIssue()} THEN 1 ELSE 0 END) AS mapping_issue_count,
       SUM(CASE WHEN error_type IN ('EMPLOYEE_MAPPING', 'TASK_ORDER_MAPPING') AND severity = 'WARNING' THEN 1 ELSE 0 END) AS mapping_warning_events,
       SUM(CASE WHEN error_type NOT IN ('EMPLOYEE_MAPPING','TASK_ORDER_MAPPING') AND severity = 'WARNING' THEN 1 ELSE 0 END) AS genuine_warning_events,
       SUM(CASE WHEN error_type NOT IN ('EMPLOYEE_MAPPING','TASK_ORDER_MAPPING') AND error_type != 'DUPLICATE_CHECK' AND severity != 'DUPLICATE' THEN 1 ELSE 0 END) AS validation_issue_count,
       SUM(CASE WHEN error_type = 'DUPLICATE_CHECK' OR severity = 'DUPLICATE' THEN 1 ELSE 0 END) AS duplicate_issue_count
-    FROM ${pmsTables.usVisaImportErrors}
+    FROM ${pmsTables.usVisaImportErrors} e
     WHERE batch_id IN (${placeholders})
     GROUP BY batch_id
   `, ids);
@@ -204,6 +211,7 @@ export async function listImportErrorsByBatchId(batchId, options = {}) {
   const whereClauses = ["batch_id = ?"];
   const params = [batchId];
   appendIssueCategoryFilter(options.category, whereClauses, Boolean(options.emailOnly), options.mappingKind);
+  if (normalizeIssueCategory(options.category) === "mapping") whereClauses.push(unresolvedIssue());
 
   if (severity) {
     whereClauses.push("severity = ?");
@@ -231,7 +239,7 @@ export async function listImportErrorsByBatchId(batchId, options = {}) {
   const [rows] = await pmsDb.query(
     `
       SELECT *
-      FROM ${pmsTables.usVisaImportErrors}
+      FROM ${pmsTables.usVisaImportErrors} e
       WHERE ${whereClauses.join(" AND ")}
       ORDER BY id ASC
       LIMIT ? OFFSET ?
@@ -249,6 +257,7 @@ export async function countImportErrorsByBatchId(batchId, options = {}) {
   const whereClauses = ["batch_id = ?"];
   const params = [batchId];
   appendIssueCategoryFilter(options.category, whereClauses, Boolean(options.emailOnly), options.mappingKind);
+  if (normalizeIssueCategory(options.category) === "mapping") whereClauses.push(unresolvedIssue());
 
   if (severity) {
     whereClauses.push("severity = ?");
@@ -274,7 +283,7 @@ export async function countImportErrorsByBatchId(batchId, options = {}) {
   const [[row]] = await pmsDb.query(
     `
       SELECT COUNT(*) AS errorCount
-      FROM ${pmsTables.usVisaImportErrors}
+      FROM ${pmsTables.usVisaImportErrors} e
       WHERE ${whereClauses.join(" AND ")}
     `,
     params,
@@ -294,7 +303,7 @@ const GROUP_EXPR = `CAST((CASE WHEN ${NAME_EXPR} = '' THEN CONCAT('missing:', e.
 // Prefer sheet+row when present to prevent duplicate issue events from
 // inflating the affected-row count, including legacy errors without raw IDs.
 const ROW_EXPR = `CASE WHEN e.sheet_name IS NOT NULL AND e.excel_row_number IS NOT NULL THEN CONCAT('sheet:', CHAR_LENGTH(e.sheet_name), ':', e.sheet_name, ':', e.excel_row_number) WHEN e.raw_row_id IS NOT NULL THEN CONCAT('raw:', e.raw_row_id) ELSE CONCAT('issue:', e.id) END`;
-const EMPLOYEE_MAPPING_WHERE = "e.batch_id = ? AND e.error_type = 'EMPLOYEE_MAPPING' AND e.error_code <> 'EMPLOYEE_OUT_OF_SCOPE'";
+const EMPLOYEE_MAPPING_WHERE = `e.batch_id = ? AND e.error_type = 'EMPLOYEE_MAPPING' AND e.error_code <> 'EMPLOYEE_OUT_OF_SCOPE' AND ${unresolvedIssue()}`;
 
 function groupedEmployeeMappingSql(search) {
   const text = String(search || "").trim();
@@ -357,7 +366,7 @@ export async function listGroupedEmployeeMappingsByBatchId(batchId, options = {}
 function employeeGroupFilter(identity) {
   if (identity.missingIssueId) return { sql: 'e.id = ?', params: [identity.missingIssueId] };
   return {
-    sql: `BINARY ${COLUMN_EXPR} = BINARY ? AND BINARY ${NAME_EXPR} = BINARY ?`,
+    sql: `CAST(${COLUMN_EXPR} AS BINARY) = CAST(? AS BINARY) AND CAST(${NAME_EXPR} AS BINARY) = CAST(? AS BINARY)`,
     params: [identity.normalizedColumn, identity.normalizedName],
   };
 }

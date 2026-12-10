@@ -2,6 +2,7 @@ import express from "express";
 
 import {
   getKronosAttendanceSheet,
+  getKronosAttendanceProfilePicture,
   getKronosCcoAccounts,
   getKronosIntegrationStatus,
   getKronosLiveAttendance,
@@ -20,6 +21,7 @@ router.get("/status", getKronosIntegrationStatus);
 router.get("/accounts", getKronosCcoAccounts);
 
 router.get("/attendance-sheet", getKronosAttendanceSheet);
+router.get("/attendance-sheet/profile-picture/:sibsId", getKronosAttendanceProfilePicture);
 router.get("/tracker-history/preview", getKronosTrackerHistoryPreview);
 router.get("/attendance/live", getKronosLiveAttendance);
 

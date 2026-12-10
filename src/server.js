@@ -18,7 +18,7 @@ import frontStepsImportRoutes from "./routes/frontSteps/frontStepsImports.js";
 import frontStepsEmployeeLedgerRoutes from "./routes/frontSteps/frontStepsEmployeeLedger.js";
 import userRoutes from "./routes/users.js";
 import performanceRoutes from "./routes/performance.js";
-import historyRoutes from "./routes/history.js";
+import importHistoryRoutes from "./routes/importHistory.js";
 import taskOrderRoutes from "./routes/task-orders.js";
 import staffingRequirementsRoutes from "./routes/staffingRequirements.js";
 import masterdataRoutes from "./routes/masterdata.js";
@@ -280,11 +280,11 @@ app.use(
 );
 
 /*
-  WFM-only operational history.
+  Import history: WFM and Super Admin.
 */
 app.use(
   "/api/wfm",
-  historyRoutes
+  importHistoryRoutes
 );
 
 /*

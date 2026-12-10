@@ -1,3 +1,4 @@
+import { enrichAttendanceSheetProfiles, verifyAttendanceProfileTicket, readAttendanceProfileImage } from "../../repositories/kronos/attendanceSheetProfileRepository.js";
 import { getKronosTokenStatus } from "../../services/kronos/kronosTokenService.js";
 import { getCallCenterOperationsAccountsWithMappings } from "../../services/kronos/kronosAccountScopeService.js";
 import {
@@ -82,7 +83,9 @@ function buildQueryParams(req) {
 
 export async function getKronosAttendanceSheet(req, res) {
   try {
-    const result = await getLiveAttendance({ ...buildQueryParams(req), sheetOnly: true, attendanceStatus: req.query.attendanceStatus ?? "all", role: req.query.role ?? "all", progressive: req.query.progressive === "true", prefetch: req.query.prefetch === "true", sessionId: req.query.sessionId });
+    const attendance = await getLiveAttendance({ ...buildQueryParams(req), sheetOnly: true, attendanceStatus: req.query.attendanceStatus ?? "all", role: req.query.role ?? "all", progressive: req.query.progressive === "true", prefetch: req.query.prefetch === "true", sessionId: req.query.sessionId });
+    const result = await enrichAttendanceSheetProfiles(attendance, req.user, { prefetch: req.query.prefetch === "true" });
+    res.set("Cache-Control", "private, no-store");
     return res.json({
       success: true,
       data: {
@@ -123,4 +126,15 @@ export async function getKronosLiveAttendance(req, res) {
   } catch (error) {
     return sendControllerError(res, error);
   }
+}
+
+// Router authentication and role checks apply before ticket validation.
+export async function getKronosAttendanceProfilePicture(req, res) {
+  res.set("Cache-Control", "private, no-store");
+  res.set("X-Content-Type-Options", "nosniff");
+  const ticket = verifyAttendanceProfileTicket(req.params.sibsId, req.query.ticket, req.user);
+  if (!ticket) return res.status(403).end();
+  const image = await readAttendanceProfileImage(ticket.filename);
+  if (!image) return res.status(404).end();
+  return res.type(image.mime).send(image.bytes);
 }

@@ -1,7 +1,7 @@
 // Governed queue reporting. Individual Calls EOD records never contribute to these totals.
 import { callRate, formatCallRate } from "../../../services/kpi/usVisa/calls/callRate.js";
 import { pmsDb, pmsTables } from "../../../config/db.js";
-import { buildBaseFilters, parseSkillCountryAndLanguage } from "../../callKpiRepository.js";
+import { buildBaseFilters, parseSkillCountryAndLanguage } from "../calls/callKpiRepository.js";
 
 const JOIN = `FROM ${pmsTables.usVisaRawSkillStatistics} c
   INNER JOIN ${pmsTables.usVisaImportBatches} b ON b.id = c.batch_id
@@ -210,7 +210,7 @@ export async function getSkillStatisticsCallsReportData(options = {}) {
       selectedSkillGroups: selected.length, selectedGrains,
       missingSkillGroups,
       source: "SKILL_STATISTICS",
-      note: "Counts use one complete Skill Statistics grain per source/date/Skill. Missing columns stay unavailable; Calls EOD estimates are never substituted.",
+      note: "Counts use one complete Skill Statistics grain per source/date/Skill. Missing columns stay unavailable; Call Details estimates are never substituted.",
     },
   };
 }

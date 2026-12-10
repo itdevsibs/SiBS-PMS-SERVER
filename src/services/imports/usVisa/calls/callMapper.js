@@ -1,4 +1,4 @@
-// Maps source-specific Call Report (EOD) rows into the canonical call shape.
+// Maps source-specific Call Details rows into the canonical call shape.
 import {
   toDateValue,
   toDurationSecondsValue,
@@ -8,15 +8,15 @@ import {
 import { IMPORT_PROFILE_CODES } from "../workbookValidator.js";
 
 export const CALL_REPORT_PROFILE_CODES = new Set([
-  IMPORT_PROFILE_CODES.FUSECOM_CALL_REPORT_EOD,
-  IMPORT_PROFILE_CODES.FUSENET_CALL_REPORT_EOD,
-  IMPORT_PROFILE_CODES.HERODASH_CALL_REPORT_EOD,
+  IMPORT_PROFILE_CODES.FUSECOM_CALL_DETAILS,
+  IMPORT_PROFILE_CODES.FUSENET_CALL_DETAILS,
+  IMPORT_PROFILE_CODES.HERODASH_CALL_DETAILS,
 ]);
 
 const SOURCE_SYSTEM_BY_PROFILE = {
-  [IMPORT_PROFILE_CODES.FUSECOM_CALL_REPORT_EOD]: "FUSECOM",
-  [IMPORT_PROFILE_CODES.FUSENET_CALL_REPORT_EOD]: "FUSENET",
-  [IMPORT_PROFILE_CODES.HERODASH_CALL_REPORT_EOD]: "HERODASH",
+  [IMPORT_PROFILE_CODES.FUSECOM_CALL_DETAILS]: "FUSECOM",
+  [IMPORT_PROFILE_CODES.FUSENET_CALL_DETAILS]: "FUSENET",
+  [IMPORT_PROFILE_CODES.HERODASH_CALL_DETAILS]: "HERODASH",
 };
 
 function normalizeHeader(header) {
@@ -169,7 +169,7 @@ export function mapCallIdentity(sourceRow = {}, options = {}) {
   const mappings = getCallIdentityFieldMappings(options.profileCode, options.sheetName);
 
   if (!sourceSystem) {
-    throw new Error(`Unsupported Call Report profile "${options.profileCode || ""}".`);
+    throw new Error(`Unsupported Call Details profile "${options.profileCode || ""}".`);
   }
 
   return {
@@ -187,7 +187,7 @@ export function mapCallRow(sourceRow = {}, options = {}) {
   const sheetName = options.sheetName || "Sheet1";
 
   if (!sourceSystem) {
-    throw new Error(`Unsupported Call Report profile "${profileCode || ""}".`);
+    throw new Error(`Unsupported Call Details profile "${profileCode || ""}".`);
   }
 
   const recordType = getRecordType(sheetName, sourceRow);

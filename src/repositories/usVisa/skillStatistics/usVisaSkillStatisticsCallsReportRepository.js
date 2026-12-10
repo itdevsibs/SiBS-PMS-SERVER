@@ -3,7 +3,7 @@
 // Original workbook metrics live once in us_visa_raw_import_rows.row_json.
 import { callRate, formatCallRate } from "../../../services/kpi/usVisa/calls/callRate.js";
 import { pmsDb, pmsTables } from "../../../config/db.js";
-import { buildBaseFilters, parseSkillCountryAndLanguage } from "../../callKpiRepository.js";
+import { buildBaseFilters, parseSkillCountryAndLanguage } from "../calls/callKpiRepository.js";
 import { attachWeightedAhtToSelectedGrains, skillStatsGroupKey,
   formatCallsReportAht } from "../../../services/kpi/usVisa/calls/skillStatisticsAhtAggregation.js";
 

@@ -27,6 +27,8 @@ import {
 import {
   createAgentOccupancyContentHash,
   createAgentOccupancyIdentityHash,
+  originalUnmappedOccupancyHash,
+  reconcileResolvedOccupancyHashes,
 } from "./agentOccupancyHashService.js";
 import {
   AGENT_OCCUPANCY_PROFILE_CODES,
@@ -294,12 +296,12 @@ async function processChunk({
     preparedRows = guardHeroDashDailyCoverage(preparedRows, await findHeroDashDailyCoverage(dailyDate));
   }
   const validHashes = [...new Set(
-    preparedRows.filter((row) => row.isValid).map((row) => row.rowHash),
+    preparedRows.filter((row) => row.isValid).flatMap((row) => [row.rowHash,originalUnmappedOccupancyHash(row.mappedRow)]),
   )];
   const existingRows = await findAgentOccupancyByIdentityHashes(validHashes);
   const classifiedRows = classifyPreparedChunkRows({
     rows: preparedRows,
-    existingByHash: mapRowsByHash(existingRows),
+    existingByHash: reconcileResolvedOccupancyHashes(mapRowsByHash(existingRows),preparedRows),
     seenRows,
   });
 
@@ -344,7 +346,7 @@ async function processChunk({
     : existingRows;
   const finalRows = reconcileClassificationsWithStoredRows({
     rows: classifiedRows,
-    storedByHash: mapRowsByHash(storedRows),
+    storedByHash: reconcileResolvedOccupancyHashes(mapRowsByHash(storedRows),preparedRows),
     batchId: batch.id,
   });
 

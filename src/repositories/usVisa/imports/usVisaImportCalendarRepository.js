@@ -5,10 +5,10 @@ import { pmsDb, pmsTables, kronosTables } from "../../../config/db.js";
 const TIME_ZONE = "+08:00";
 const ACCOUNT = "US VISA";
 const REPORT_LEVELS = Object.freeze({
-  "CALL REPORT (EOD)": ["CALL_REPORT", "CALL_EOD", "AGENT_LEVEL"],
+  "CALL DETAILS": ["CALL_DETAILS", "CALL_REPORT", "CALL_EOD", "AGENT_LEVEL"],
   "SKILL STATISTICS": ["SKILL_STATISTICS"],
   "DOCUMENTED CALLS": ["DOCUMENTED_CALLS"],
-  "CHAT REPORT (EOD)": ["CHAT_REPORT", "CHAT_EOD"],
+  "CHAT DETAILS": ["CHAT_DETAILS", "CHAT_REPORT", "CHAT_EOD"],
   "AGENT OCCUPANCY": ["AGENT_OCCUPANCY"],
   "AGENT ACTIVITY & BREAKS": ["FUSECOM_AGENT_ACTIVITY", "FUSENET_AGENT_ACTIVITY", "HERODASH_AGENT_ACTIVITY_PRODUCTIVE_BREAKS"],
   "AGENT LOGIN & LOGOUT": ["HERODASH_AGENT_LOGIN_LOGOUT"],
@@ -24,10 +24,10 @@ const TOOL_NAMES = Object.freeze({
   "Quality Audit": "QUALITY",
 });
 const TOOLS_BY_LEVEL = Object.freeze({
-  "CALL REPORT (EOD)": ["Fusecom", "FuseNet", "HeroDash"],
+  "CALL DETAILS": ["Fusecom", "FuseNet", "HeroDash"],
   "SKILL STATISTICS": ["Fusecom", "FuseNet", "HeroDash"],
   "DOCUMENTED CALLS": ["MS Dynamics"],
-  "CHAT REPORT (EOD)": ["Fusecom", "FuseNet", "HeroDash"],
+  "CHAT DETAILS": ["Fusecom", "FuseNet", "HeroDash"],
   "AGENT OCCUPANCY": ["Fusecom", "FuseNet", "HeroDash"],
   "AGENT ACTIVITY & BREAKS": ["Fusecom", "FuseNet", "HeroDash"],
   "AGENT LOGIN & LOGOUT": ["HeroDash"],
@@ -50,7 +50,13 @@ export function parseCalendarRequest(query = {}, { requireDay = false } = {}) {
     }
   }
   const requestedLevel = String(query.level || "ALL").trim().toUpperCase();
-  const level = requestedLevel === "AGENT ACTIVITY - PRODUCTIVE BREAKS" ? "AGENT ACTIVITY & BREAKS" : requestedLevel;
+  const level = ({
+    "AGENT ACTIVITY - PRODUCTIVE BREAKS": "AGENT ACTIVITY & BREAKS",
+    "CALL REPORT (EOD)": "CALL DETAILS",
+    "CHAT REPORT (EOD)": "CHAT DETAILS",
+    CALL_DETAILS: "CALL DETAILS",
+    CHAT_DETAILS: "CHAT DETAILS",
+  })[requestedLevel] || requestedLevel;
   if (level !== "ALL" && !REPORT_LEVELS[level]) {
     throw Object.assign(new Error("Unknown report category."), { status: 400 });
   }

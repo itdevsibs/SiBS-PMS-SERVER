@@ -1,4 +1,4 @@
-// WoW queue metrics: selected Skill Statistics only. No individual Calls EOD joins.
+// WoW queue metrics: selected Skill Statistics only. No individual Call Details joins.
 // The source selection has already chosen ONE complete grain for each source/day/Skill.
 import {
   buildWfmCallKpiDashboard,
@@ -100,7 +100,7 @@ export function buildWoWSkillQueueDashboard({
       abandoned: 'SKILL_STATISTICS_WHEN_AVAILABLE',
       serviceLevel: 'SKILL_STATISTICS_WHEN_AVAILABLE',
       asa: 'SKILL_STATISTICS_WHEN_AVAILABLE',
-      aht: 'DOCUMENTED_CALLS', agentDetails: 'CALL_REPORT_EOD_SEPARATE',
+      aht: 'DOCUMENTED_CALLS', agentDetails: 'CALL_DETAILS_SEPARATE',
     },
     queueCoverage: {
       status: coverageStatus,
@@ -108,7 +108,7 @@ export function buildWoWSkillQueueDashboard({
       selectedGrains: selection.selectedGrains || [],
       incompleteSkillGroups: missing,
       incompleteBuckets: [...missingBuckets],
-      note: 'WoW queue figures are sourced exclusively from selected Skill Statistics grains. Incomplete source groups affect their own period; Calls EOD does not determine completeness or provide substitute totals. AHT comes from Documented Calls.',
+      note: 'WoW queue figures are sourced exclusively from selected Skill Statistics grains. Incomplete source groups affect their own period; Call Details does not determine completeness or provide substitute totals. AHT comes from Documented Calls.',
     },
   };
 }

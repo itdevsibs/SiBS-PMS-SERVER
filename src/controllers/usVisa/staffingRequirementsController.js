@@ -1,6 +1,6 @@
 import {
   listStaffingRequirements, listStaffingRequirementHistory, listStaffingTaskOrders,
-} from '../../repositories/usVisa/staffingRequirementsRepository.js';
+} from '../../repositories/usVisa/staffing/staffingRequirementsRepository.js';
 import {
   assertDateRange, validateAndSaveRequirements, validateAndDeleteRequirements,
 } from '../../services/kpi/usVisa/staffing/staffingRequirementService.js';

@@ -1,6 +1,6 @@
 import { findUsVisaHeadcountRosterAssignments, findUsVisaAttritionEvents } from '../../../../repositories/usVisa/employees/usVisaEmployeeScopeRepository.js';
 import { getKronosScheduledEmployeeDayRows } from '../../../../repositories/kronos/kronosAbsenteeismRepository.js';
-import { listPublishedStaffingRequirements } from '../../../../repositories/usVisa/staffingRequirementsRepository.js';
+import { listPublishedStaffingRequirements } from '../../../../repositories/usVisa/staffing/staffingRequirementsRepository.js';
 import { buildStaffingHeadcountSeries } from './staffingHeadcountAggregation.js';
 
 /** HC uses dated employee-ledger employment; Kronos schedules still support Attrition %. */

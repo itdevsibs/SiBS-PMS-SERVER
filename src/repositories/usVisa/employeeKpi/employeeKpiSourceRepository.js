@@ -75,14 +75,19 @@ export function createEmployeeKpiSourceRepository(conn, t, emailVersionsTable) {
     },
     async emails({from,end}) {
       // Project only the attribution fields; do not return email descriptions or applicant data.
-      const project = (json) => ['source_case_id','source_modified_on','modified_by_sibs_id','modified_by_mapping_status'].map(k=>`NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.${json}, '$.${k}')), 'null') AS ${k}`).join(',');
+      const project = (json) => ['source_case_id','source_modified_on','modified_by_sibs_id','modified_by_mapping_status'].map(k=>{
+        const raw=`NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.${json}, '$.${k}')), 'null')`;
+        return `${k==='modified_by_sibs_id'?`CASE WHEN mr.id IS NOT NULL THEN mr.resolved_sibs_id ELSE ${raw} END`:k==='modified_by_mapping_status'?`CASE WHEN mr.id IS NOT NULL THEN mr.resolved_mapping_status ELSE ${raw} END`:raw} AS ${k}`;
+      }).join(',');
+      const newJoin=`LEFT JOIN ${t.usVisaEmployeeMappingResolutions} mr ON mr.email_version_id=v.id AND mr.reversed_at IS NULL`;
+      const previousJoin=`LEFT JOIN ${t.usVisaEmployeeMappingResolutions} mr ON mr.id=(SELECT MAX(a.id) FROM ${t.usVisaEmployeeMappingResolutions} a WHERE a.canonical_domain='usVisaRawEmailCases' AND a.canonical_record_id=v.email_case_id AND a.reversed_at IS NULL AND a.email_checksum=NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_row_checksum')),'null') AND a.email_source_modified_on=NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_modified_on')),'null'))`;
       const current = await query(`SELECT e.source_case_id,e.source_modified_on,e.modified_by_sibs_id,e.modified_by_mapping_status,e.batch_id
         FROM ${t.usVisaRawEmailCases} e JOIN ${t.usVisaImportBatches} b ON b.id=e.batch_id
         WHERE ${completed} AND e.source_modified_on>=? AND e.source_modified_on<?`,[from,end]);
-      const observed = await query(`SELECT ${project('new_state_json')},v.batch_id FROM ${emailVersionsTable} v JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id
+      const observed = await query(`SELECT ${project('new_state_json')},v.batch_id FROM ${emailVersionsTable} v JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id ${newJoin}
         WHERE ${completed} AND v.new_state_json IS NOT NULL AND v.source_modified_on>=? AND v.source_modified_on<?
         UNION ALL
-        SELECT ${project('previous_state_json')},v.batch_id FROM ${emailVersionsTable} v JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id
+        SELECT ${project('previous_state_json')},v.batch_id FROM ${emailVersionsTable} v JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id ${previousJoin}
         WHERE ${completed} AND v.previous_state_json IS NOT NULL AND v.source_modified_on>=?
         AND LEFT(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_modified_on')),10)>=?
         AND LEFT(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_modified_on')),10)<?`,[from,end,from,from,end]);

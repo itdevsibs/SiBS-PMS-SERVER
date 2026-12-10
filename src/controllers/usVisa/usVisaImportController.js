@@ -1,3 +1,5 @@
+import {resolveImportHistoryActor,buildImportHistoryEntry} from "../../repositories/shared/importHistoryRepository.js";
+import { createEmployeeMappingResolver } from "../../services/imports/usVisa/employeeMappingResolverService.js";
 import { invalidateEmployeeKpiCache } from "../../services/cache/employeeKpiCacheService.js";
 import { invalidateWfmImportedKpiCache } from "../../services/cache/wfmImportedKpiCacheService.js";
 // Thin HTTP controller for US VISA raw import uploads.
@@ -44,6 +46,33 @@ import { normalizeBatchIssueSummary, normalizeIssueCategory } from "../../servic
 import { clearUtilizationCache } from "../../services/cache/utilizationCacheService.js";
 import { clearAbsenteeismCache } from "../../services/cache/absenteeismCacheService.js";
 import { clearOccupancyCache } from "../../services/cache/occupancyCacheService.js";
+
+const resolver = createEmployeeMappingResolver({db:pmsDb,tables:pmsTables,emailVersionsTable:dbTable(PMS_DB_NAME,"us_visa_email_case_versions"),schemaName:PMS_DB_NAME});
+const resolutionActor = req => String(req.user?.username || "").trim(); // Kronos user code from authenticated JWT
+function resolutionError(res,error) {
+  if(error.status) return res.status(error.status).json({success:false,message:error.message,...(error.code?{code:error.code}:{})});
+  console.error("Employee mapping resolution failed",{code:error.code,message:error.message});
+  return res.status(500).json({success:false,message:"Unable to resolve employee mapping. No partial correction was committed. Check database migration and server logs."});
+}
+function invalidateResolvedMapping(aliasSaved=false) {
+  invalidateEmployeeKpiCache(aliasSaved?"LEDGER":"IMPORT"); invalidateWfmImportedKpiCache();
+  clearOccupancyCache(); clearUtilizationCache(); clearAbsenteeismCache();
+}
+export async function searchEmployeeMappingLedger(req,res) {
+  try { return res.json({success:true,data:await resolver.search(req.params.batchId,req.query.search)}); } catch(error) {return resolutionError(res,error);}
+}
+export async function previewEmployeeMappingResolution(req,res) {
+  try { return res.json({success:true,data:await resolver.preview(req.params.batchId,req.params.groupKey,req.body||{})}); } catch(error) {return resolutionError(res,error);}
+}
+export async function resolveEmployeeMapping(req,res) {
+  try { const data=await resolver.resolve(req.params.batchId,req.params.groupKey,req.body||{},resolutionActor(req)); invalidateResolvedMapping(data.aliasSaved); return res.json({success:true,data}); } catch(error) {return resolutionError(res,error);}
+}
+export async function undoEmployeeMappingResolution(req,res) {
+  try { const data=await resolver.undo(req.params.batchId,req.params.resolutionId,resolutionActor(req)); invalidateResolvedMapping(); return res.json({success:true,data}); } catch(error) {return resolutionError(res,error);}
+}
+export async function listEmployeeMappingResolutions(req,res) {
+  try { const {page,limit,offset}=getPagination(req.query,{limit:25,maxLimit:100});const result=await resolver.list(req.params.batchId,{limit,offset,search:req.query.search||""});return res.json({success:true,data:result.data,summary:result.summary,pagination:{page,limit,offset,total:result.total,totalPages:Math.ceil(result.total/limit)||1}}); } catch(error) {return resolutionError(res,error);}
+}
 
 function parseJsonValue(value) {
   if (value === null || value === undefined) return null;
@@ -225,15 +254,15 @@ export function getFatalMessage(result = {}) {
       }
       if (isCallReport) {
         if (isHerodash) {
-          return "Only HeroDash Call Report (EOD) Excel (.xlsx) or CSV (.csv) files are allowed for this card. The selected file is missing required call-detail columns.";
+          return "Only HeroDash Call Details Excel (.xlsx) or CSV (.csv) files are allowed for this card. The selected file is missing required call-detail columns.";
         }
         if (isFusenet) {
-          return "Only FuseNet Call Report (EOD) Excel (.xlsx) or CSV (.csv) files are allowed for this card. Answered Calls and Calls Abandoned must use the expected headers.";
+          return "Only FuseNet Call Details Excel (.xlsx) or CSV (.csv) files are allowed for this card. Answered Calls and Calls Abandoned must use the expected headers.";
         }
         if (isFusecom) {
-          return "Only FuseCom Call Report (EOD) Excel (.xlsx) or CSV (.csv) files are allowed for this card. Answered Calls and Calls Abandoned must use the expected headers.";
+          return "Only FuseCom Call Details Excel (.xlsx) or CSV (.csv) files are allowed for this card. Answered Calls and Calls Abandoned must use the expected headers.";
         }
-        return `Only ${profileLabel} files matching the Call Report (EOD) structure are allowed for this card.`;
+        return `Only ${profileLabel} files matching the Call Details structure are allowed for this card.`;
       }
       if (isOccupancy) {
         if (isHerodash) {
@@ -342,6 +371,7 @@ export async function uploadUsVisaImport(req, res) {
       importNote: req.body?.importNote,
       progressToken,
       user: req.user,
+      historyActor: await resolveImportHistoryActor(req),
     });
 
     if (result.duplicate) {
@@ -415,6 +445,11 @@ export async function uploadUsVisaImport(req, res) {
       cause: error.cause?.message,
       stack: error.cause?.stack || error.stack,
     });
+
+    if (error.code === "IMPORT_HISTORY_IDENTITY_UNVERIFIED" || error.code === "IMPORT_HISTORY_IDENTITY_UNAVAILABLE") {
+      failImportProgress(progressToken, {message: error.message});
+      return res.status(error.status).json({success: false, code: error.code, message: error.message});
+    }
 
     if (error instanceof WorkbookReaderError) {
       failImportProgress(progressToken, {
@@ -620,8 +655,8 @@ export async function getUsVisaImportRawData(req, res) {
     const profileCode = profile.profile_code || batch.importProfileCode || "";
     const reportType = profile.report_type || batch.importProfileReportType || "";
     const isAgentLevel = reportType === "AGENT_LEVEL";
-    const isCallReport = reportType === "CALL_REPORT_EOD";
-    const isChatReport = reportType === "CHAT_REPORT_EOD";
+    const isCallReport = reportType === "CALL_DETAILS";
+    const isChatReport = reportType === "CHAT_DETAILS";
     const isAgentOccupancy = reportType === "AGENT_OCCUPANCY";
     const isDocumentedCalls = reportType === "DOCUMENTED_CALLS" ||
       profileCode === "US_VISA_DOCUMENTED_CALLS";
@@ -683,12 +718,13 @@ export async function getUsVisaImportRawData(req, res) {
     const emailVersionJoin = isEmailRawData
       ? ` LEFT JOIN ${dbTable(PMS_DB_NAME, "us_visa_email_case_versions")} ev ON ev.raw_import_row_id = r.id`
       : "";
-    const mappingJoin = ` LEFT JOIN ${mappingTable} m ON m.raw_import_row_id = r.id${emailVersionJoin}`;
+    const emailResolutionJoin = isEmailRawData ? ` LEFT JOIN ${pmsTables.usVisaEmployeeMappingResolutions} mr ON mr.email_version_id=ev.id AND mr.reversed_at IS NULL AND mr.canonical_domain='usVisaRawEmailCases'` : ` LEFT JOIN ${pmsTables.usVisaEmployeeMappingResolutions} mr ON mr.batch_id=r.batch_id AND mr.active_raw_row_id=r.id`;
+    const mappingJoin = ` LEFT JOIN ${mappingTable} m ON m.raw_import_row_id = r.id${emailVersionJoin}${emailResolutionJoin}`;
     const mappingStatusSql = isEmailRawData
-      ? `COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.modified_by_mapping_status')), 'null'), m.modified_by_mapping_status)`
+      ? `CASE WHEN mr.id IS NOT NULL THEN mr.resolved_mapping_status WHEN ev.id IS NOT NULL THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.modified_by_mapping_status')), 'null') ELSE m.modified_by_mapping_status END`
       : `m.${mappingStatusCol}`;
     const employeeUidSql = isEmailRawData
-      ? `COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.modified_by_sibs_id')), 'null'), m.modified_by_sibs_id)`
+      ? `CASE WHEN mr.id IS NOT NULL THEN mr.resolved_sibs_id WHEN ev.id IS NOT NULL THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.modified_by_sibs_id')), 'null') ELSE m.modified_by_sibs_id END`
       : `m.${employeeUidCol}`;
 
     // A duplicate/invalid raw row generally has no canonical mapping row.
@@ -771,7 +807,7 @@ export async function getUsVisaImportRawData(req, res) {
         r.validation_status
     `;
     if (supportsSibsFilter && mappingTable) {
-      rowsSql += `, ${mappingStatusSql} AS mapping_status, ${employeeUidSql} AS sibs_id`;
+      rowsSql += `, ${mappingStatusSql} AS mapping_status, ${employeeUidSql} AS sibs_id, mr.resolution_type AS resolution_type`;
       if (isDocumentedCalls) rowsSql += `, m.mapping_method AS mapping_method`;
       if (isEmailRawData) rowsSql += `, COALESCE(
         NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.country_region')), 'null'),
@@ -872,6 +908,7 @@ export async function getUsVisaImportRawData(req, res) {
         sheetName: r.sheet_name,
         validationStatus: r.validation_status,
         mappingStatus,
+        resolutionType: r.resolution_type || null,
         ...(isDocumentedCalls ? {mappingMethod:r.mapping_method || null} : {}),
         rowType,
         isSibs: rowType === "SIBS",
@@ -1035,9 +1072,11 @@ export async function deleteUsVisaImportBatch(req, res) {
       });
     }
 
-    await deleteBatchById(batch.id, {
+    const deleted = await deleteBatchById(batch.id, {
       isEmail: /EMAIL_RAW_DATA/i.test(String(batch.importProfileCode || "")),
+      historyEntry: buildImportHistoryEntry("removed",batch,await resolveImportHistoryActor(req)),
     });
+    if (!deleted) return res.status(404).json({success:false,message:"Import batch was already removed."});
     invalidateWfmImportedKpiCache();
 
     if (/AGENT_OCCUPANCY/i.test(String(batch.importProfileCode || ""))) {
@@ -1055,6 +1094,10 @@ export async function deleteUsVisaImportBatch(req, res) {
       message: error.message,
       code: error.code,
     });
+
+    if (error.code === "IMPORT_HISTORY_IDENTITY_UNVERIFIED" || error.code === "IMPORT_HISTORY_IDENTITY_UNAVAILABLE") {
+      return res.status(error.status).json({success: false, code: error.code, message: error.message});
+    }
 
     return res.status(500).json({
       success: false,
