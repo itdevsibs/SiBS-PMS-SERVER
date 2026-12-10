@@ -1,4 +1,4 @@
-// Processes Chat Report (EOD) Chat Detail Records into raw audit + canonical Chat storage.
+// Processes Chat Details Chat Detail Records into raw audit + canonical Chat storage.
 import {
   findChatsByIdentityHashes,
   insertChatRowsWithDuplicateProtection,
@@ -473,7 +473,7 @@ export async function processChatReportWorkbook({
     percent: 90,
     processedRows: finalRows.length,
     totalRows: finalRows.length,
-    message: "Chat Report (EOD) records processed.",
+    message: "Chat Details records processed.",
   });
 
   return {

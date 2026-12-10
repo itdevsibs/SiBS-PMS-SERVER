@@ -1,4 +1,4 @@
-// Processes Call Report (EOD) workbook rows through raw audit and canonical storage.
+// Processes Call Details workbook rows through raw audit and canonical storage.
 import {
   findCallsByIdentityHashes,
   insertCallRowsWithDuplicateProtection,
@@ -537,7 +537,7 @@ export async function processCallReportWorkbook({
           percent: 58 + Math.round(ratio * 32),
           processedRows,
           totalRows: processingTotalRows,
-          message: "Processing Call Report (EOD) records.",
+          message: "Processing Call Details records.",
         });
       },
     );

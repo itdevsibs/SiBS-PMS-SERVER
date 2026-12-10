@@ -1,4 +1,4 @@
-// Queries canonical Chat Report (EOD) rows for WFM/WoW KPI reporting.
+// Queries canonical Chat Details rows for WFM/WoW KPI reporting.
 import { pmsDb, pmsTables } from "../../../config/db.js";
 import { buildSkillCategoryFilter } from "../../../services/kpi/usVisa/skillCategorySql.js";
 import { expandSkillStatisticsCountryAliases } from "../../../services/kpi/usVisa/calls/skillStatisticsTaskOrderOwnership.js";
@@ -80,7 +80,7 @@ function buildBaseFilters({
   const conditions = [
     "c.production_date IS NOT NULL",
     `b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})`,
-    "p.report_type = 'CHAT_REPORT_EOD'",
+    "p.report_type = 'CHAT_DETAILS'",
   ];
   const values = [...KPI_BATCH_STATUSES];
 
@@ -172,7 +172,7 @@ export async function getDistinctChatSkillsByCountry() {
       SELECT DISTINCT c.country_region, c.skill_name_raw
       ${joinSql()}
       WHERE b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})
-        AND p.report_type = 'CHAT_REPORT_EOD'
+        AND p.report_type = 'CHAT_DETAILS'
         AND c.skill_name_raw IS NOT NULL
         AND TRIM(c.skill_name_raw) <> ''
       ORDER BY c.country_region ASC, c.skill_name_raw ASC

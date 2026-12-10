@@ -127,6 +127,7 @@ export const pmsTables = {
   usVisaImportBatches: dbTable(PMS_DB_NAME, "us_visa_import_batches"),
   usVisaRawImportRows: dbTable(PMS_DB_NAME, "us_visa_raw_import_rows"),
   usVisaImportErrors: dbTable(PMS_DB_NAME, "us_visa_import_errors"),
+  usVisaEmployeeMappingResolutions: dbTable(PMS_DB_NAME, "us_visa_employee_mapping_resolutions"),
   // Canonical queue-level Skill Statistics rows (kept separate from Calls EOD).
   usVisaRawSkillStatistics: dbTable(PMS_DB_NAME, "us_visa_raw_skill_statistics"),
   // Documented Microsoft Dynamics call logs used for WoW call AHT.
@@ -187,8 +188,8 @@ export const pmsTables = {
   usVisaQualityAudits: dbTable(
     PMS_DB_NAME, "us_visa_quality_audits"
   ),
-  wfmHistoryLogs: dbTable(
-    PMS_DB_NAME, "wfm_history_logs"
+  importHistoryLogs: dbTable(
+    PMS_DB_NAME, "import_history_logs"
   ),
   frontstepsPoliciesRepository: dbTable(
     PMS_DB_NAME, "frontsteps_policies_repository"
@@ -282,6 +283,7 @@ export const pmsTables = {
 // ============================================================
 
 export const hrisTables = {
+  employeeProfile: dbTable(HRIS_DB_NAME, "employee_profile"),
   assignedAccounts: dbTable(HRIS_DB_NAME, "assigned_accounts"),
   sibsAccounts: dbTable(HRIS_DB_NAME, "sibs_accounts"),
   sibsDepartments: dbTable(HRIS_DB_NAME, "sibs_departments"),

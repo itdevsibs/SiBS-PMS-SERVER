@@ -1,7 +1,7 @@
-import { callRate, formatCallRate } from "../services/kpi/usVisa/calls/callRate.js";
-import { pmsDb, pmsTables } from "../config/db.js";
-import { buildSkillCategoryFilter } from "../services/kpi/usVisa/skillCategorySql.js";
-import { expandSkillStatisticsCountryAliases } from "../services/kpi/usVisa/calls/skillStatisticsTaskOrderScope.js";
+import { callRate, formatCallRate } from "../../../services/kpi/usVisa/calls/callRate.js";
+import { pmsDb, pmsTables } from "../../../config/db.js";
+import { buildSkillCategoryFilter } from "../../../services/kpi/usVisa/skillCategorySql.js";
+import { expandSkillStatisticsCountryAliases } from "../../../services/kpi/usVisa/calls/skillStatisticsTaskOrderScope.js";
 
 const KPI_BATCH_STATUSES = ["COMPLETED", "COMPLETED_WITH_ERRORS"];
 const DIRECT_TASK_ORDERS = new Set(["TO4", "TO10", "TO12", "TO14", "TO16"]);
@@ -60,7 +60,7 @@ function appendTaskOrderFilter({
   values,
   taskOrder,
   taskOrderCountries = [],
-  reportType = "CALL_REPORT_EOD",
+  reportType = "CALL_DETAILS",
 }) {
   const taskOrders = normalizeFilterList(taskOrder, ["all", "all task orders"])
     .map((item) => item.toUpperCase());
@@ -134,7 +134,7 @@ function appendSkillFilter({ conditions, values, skill, reportType }) {
 
 export function buildBaseFilters({
   sourceSystem = "US_VISA",
-  reportType = "CALL_REPORT_EOD",
+  reportType = "CALL_DETAILS",
   dateFrom,
   dateTo,
   taskOrder = null,
@@ -302,7 +302,7 @@ export async function getDistinctSkillsByCountry() {
         c.country_region,
         c.skill_name_raw AS source_skill_name
       ${getCanonicalJoinSql()}
-      WHERE p.report_type = 'CALL_REPORT_EOD'
+      WHERE p.report_type = 'CALL_DETAILS'
         AND c.skill_name_raw IS NOT NULL
         AND TRIM(c.skill_name_raw) != ''
       ORDER BY c.skill_name_raw ASC

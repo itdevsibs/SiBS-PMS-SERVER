@@ -1,4 +1,4 @@
-// A Calls EOD record is an individual interaction, not an authoritative
+// A Call Details record is an individual interaction, not an authoritative
 // queue-volume source. All official aggregate call KPIs come from Skill Statistics.
 const number = (value) => Number(value) || 0;
 
@@ -54,7 +54,7 @@ export function mergeQueueVolumeIntoCallDashboard(detailDashboard, queueDashboar
       abandoned: "SKILL_STATISTICS_SOURCE_TOTAL",
       handledWithinSla: "SKILL_STATISTICS", serviceLevel: "SKILL_STATISTICS",
       asa: "SKILL_STATISTICS_QUEUE_TIME",
-      agentDetails: "CALL_REPORT_EOD", aht: "UNAPPROVED",
+      agentDetails: "CALL_DETAILS", aht: "UNAPPROVED",
     },
     queueCoverage: {
       status, selectedSkillGroups: queueResult.selectedSkillGroups || 0,
@@ -66,8 +66,8 @@ export function mergeQueueVolumeIntoCallDashboard(detailDashboard, queueDashboar
         asa: canUse("queueSeconds"),
       },
       note: status === "COMPLETE"
-        ? "Queue totals, SLA, and ASA come from one complete Skill Statistics grain per source/date/Skill. A metric is unavailable when its source column is incomplete. Calls EOD is not combined or substituted."
-        : "Skill Statistics coverage is incomplete. Calls EOD estimates are not substituted for queue metrics.",
+        ? "Queue totals, SLA, and ASA come from one complete Skill Statistics grain per source/date/Skill. A metric is unavailable when its source column is incomplete. Call Details is not combined or substituted."
+        : "Skill Statistics coverage is incomplete. Call Details estimates are not substituted for queue metrics.",
     },
     reconciliation: {
       callsEodOffered: detailDashboard.summary?.callsOffered ?? null,

@@ -1,3 +1,4 @@
+import {resolveImportHistoryActor,buildImportHistoryEntry} from "../../repositories/shared/importHistoryRepository.js";
 import { clearOccupancyCache } from "../../services/cache/occupancyCacheService.js";
 import { clearUtilizationCache } from "../../services/cache/utilizationCacheService.js";
 import { clearAbsenteeismCache } from "../../services/cache/absenteeismCacheService.js";
@@ -257,7 +258,12 @@ export async function deleteWfmImportedFile(req, res) {
       });
     }
 
-    await deleteBatchById(batch.id);
+    if (["UPLOADED","VALIDATING","IMPORTING"].includes(String(batch.status || "").toUpperCase())) return res.status(409).json({success:false,message:"An import that is still processing cannot be deleted."});
+    const deleted = await deleteBatchById(batch.id, {
+      isEmail: /EMAIL_RAW_DATA/i.test(String(batch.importProfileCode || "")),
+      historyEntry: buildImportHistoryEntry("removed",batch,await resolveImportHistoryActor(req)),
+    });
+    if (!deleted) return res.status(404).json({success:false,message:"Import batch was already removed."});
     invalidateWfmImportedKpiCache();
     if (/AGENT_OCCUPANCY/i.test(String(batch.importProfileCode || ""))) {
       clearOccupancyCache();
@@ -271,6 +277,9 @@ export async function deleteWfmImportedFile(req, res) {
     });
   } catch (error) {
     console.error("deleteWfmImportedFile error:", error);
+    if (error.code === "IMPORT_HISTORY_IDENTITY_UNVERIFIED" || error.code === "IMPORT_HISTORY_IDENTITY_UNAVAILABLE") {
+      return res.status(error.status).json({success: false, code: error.code, message: error.message});
+    }
     return res.status(500).json({
       success: false,
       message: "Unable to delete WFM imported file.",

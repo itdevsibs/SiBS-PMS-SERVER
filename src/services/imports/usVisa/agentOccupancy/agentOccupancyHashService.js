@@ -125,3 +125,30 @@ export function createAgentOccupancyContentHash(row = {}) {
 export function getAgentOccupancyContentFields() {
   return [...CONTENT_FIELDS];
 }
+
+// Preserve historical hashes after manual attribution. Older occupancy hashes
+// contain a derived Task Order, so a corrected assignment changes the incoming
+// hash even when the original source evidence is unchanged.
+export function originalUnmappedOccupancyHash(row) {
+  return createAgentOccupancyIdentityHash({ ...row, task_order_id: null });
+}
+
+export function reconcileResolvedOccupancyHashes(existingByHash, preparedRows) {
+  const index = new Map(existingByHash);
+  for (const row of preparedRows) {
+    if (!row.isValid) continue;
+    const direct = index.get(row.rowHash);
+    const candidate = direct || index.get(originalUnmappedOccupancyHash(row.mappedRow));
+    if (!candidate?.manualResolution) continue;
+    const originalContent = createAgentOccupancyContentHash({
+      ...row.mappedRow, task_order_id: candidate.previousTaskOrder,
+    });
+    // Equal source evidence is a duplicate; different evidence is a conflict.
+    // Neither becomes a second canonical row solely due to a corrected TO.
+    index.set(row.rowHash, {
+      ...candidate,
+      contentHash: originalContent === candidate.contentHash ? row.contentHash : candidate.contentHash,
+    });
+  }
+  return index;
+}

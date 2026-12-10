@@ -3,6 +3,7 @@ import express from "express";
 
 import {
   deleteUsVisaImportBatch,
+  searchEmployeeMappingLedger, previewEmployeeMappingResolution, resolveEmployeeMapping, undoEmployeeMappingResolution, listEmployeeMappingResolutions,
   getUsVisaImportBatchDetails,
   getUsVisaImportConfig,
   getUsVisaImportCalendar,
@@ -119,6 +120,12 @@ router.get(
   ...requireWfm,
   listUsVisaBatchEmployeeMappings,
 );
+
+router.get("/imports/:batchId/employee-mapping/ledger", ...requireWfm, searchEmployeeMappingLedger);
+router.get("/imports/:batchId/employee-mapping/resolutions", ...requireWfm, listEmployeeMappingResolutions);
+router.post("/imports/:batchId/employee-mapping/:groupKey/preview", ...requireWfm, previewEmployeeMappingResolution);
+router.post("/imports/:batchId/employee-mapping/:groupKey/resolve", ...requireWfm, resolveEmployeeMapping);
+router.post("/imports/:batchId/employee-mapping/resolutions/:resolutionId/undo", ...requireWfm, undoEmployeeMappingResolution);
 
 router.get(
   "/imports/:batchId/employee-mapping/:groupKey/rows",

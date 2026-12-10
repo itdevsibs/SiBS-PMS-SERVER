@@ -1,7 +1,7 @@
 // Client-approved daily Required HC. Raw schedules and attendance are NOT stored here.
-import { pmsDb, pmsTables, kronosDb, kronosTables } from '../../config/db.js';
+import { pmsDb, pmsTables, kronosDb, kronosTables } from '../../../config/db.js';
 import { mapActiveStaffingTaskOrderProfiles } from './staffingTaskOrderProfileMapper.js';
-import { displayStaffingAuditActorCodes } from '../../services/kpi/usVisa/staffing/staffingAuditActorCodes.js';
+import { displayStaffingAuditActorCodes } from '../../../services/kpi/usVisa/staffing/staffingAuditActorCodes.js';
 
 const REQUIREMENTS_TABLE = pmsTables.usVisaStaffingRequirements;
 const HISTORY_TABLE = pmsTables.usVisaStaffingRequirementHistory;

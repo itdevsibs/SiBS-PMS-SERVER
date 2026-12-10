@@ -1,3 +1,5 @@
+import {createImportHistoryLog} from "../../shared/importHistoryRepository.js";
+import { unresolvedIssue } from "./usVisaImportErrorRepository.js";
 import { invalidateEmployeeKpiCache } from "../../../services/cache/employeeKpiCacheService.js";
 // Persists US VISA import batch lifecycle records in the PMS database.
 import crypto from "crypto";
@@ -174,7 +176,7 @@ function isBatchCodeCollision(error) {
   );
 }
 
-async function updateBatchFields(batchId, fields) {
+async function updateBatchFields(batchId, fields, historyEntry = null) {
   const entries = Object.entries(fields).filter(
     ([, value]) => value !== undefined,
   );
@@ -186,20 +188,30 @@ async function updateBatchFields(batchId, fields) {
   const setSql = entries.map(([column]) => `${column} = ?`).join(", ");
   const values = entries.map(([, value]) => value);
 
-  await queryUsVisa(
-    `
-      UPDATE ${pmsTables.usVisaImportBatches}
-      SET ${setSql}
-      WHERE id = ?
-    `,
-    [...values, batchId],
-  );
+  const sql=`UPDATE ${pmsTables.usVisaImportBatches} SET ${setSql} WHERE id = ?`;
+  if (historyEntry) {
+    const connection=await pmsDb.getConnection();
+    try {
+      await connection.query("SET time_zone = '+08:00'");
+      await connection.beginTransaction();
+      const [result]=await connection.query(`${sql} AND status = ?`,[...values,batchId,US_VISA_BATCH_STATUSES.IMPORTING]);
+      if(result.affectedRows!==1) throw new Error("Import batch completion was not applied.");
+      await createImportHistoryLog(historyEntry,connection);
+      const completedBatch=await getBatchById(batchId,connection);
+      if(!completedBatch) throw new Error("Completed import batch could not be retrieved.");
+      await connection.commit();
+      return completedBatch;
+    } catch(error){await connection.rollback();throw error;} finally{connection.release();}
+  } else {
+    await queryUsVisa(sql,[...values,batchId]);
+  }
 
   return getBatchById(batchId);
 }
 
-export async function getBatchById(batchId) {
-  const [rows] = await queryUsVisa(
+export async function getBatchById(batchId, connection = null) {
+  const query=connection ? connection.query.bind(connection) : queryUsVisa;
+  const [rows] = await query(
     `
       SELECT
         b.*,
@@ -274,7 +286,7 @@ async function deleteEmailBatchRows(connection, batchId) {
     SELECT email_case_id FROM ${versions} WHERE batch_id = ?
     UNION SELECT id FROM ${cases} WHERE batch_id = ?`;
   const [latestSurvivors] = await connection.query(`
-    SELECT v.email_case_id, v.new_state_json
+    SELECT v.id AS version_id,v.email_case_id, v.new_state_json
     FROM ${versions} v
     INNER JOIN (
       SELECT MAX(id) AS id FROM ${versions}
@@ -302,6 +314,8 @@ async function deleteEmailBatchRows(connection, batchId) {
     if (!state || typeof state !== "object") {
       throw new Error("Unable to restore Email case from surviving import history.");
     }
+    const [[resolution]] = await connection.query(`SELECT resolved_sibs_id,resolved_mapping_status,resolved_mapping_method FROM ${pmsTables.usVisaEmployeeMappingResolutions} WHERE email_version_id=? AND reversed_at IS NULL`,[version.version_id]);
+    if(resolution) Object.assign(state,{modified_by_sibs_id:resolution.resolved_sibs_id,modified_by_mapping_status:resolution.resolved_mapping_status,modified_by_mapping_method:resolution.resolved_mapping_method});
     const fields = EMAIL_STATE_COLUMNS.filter((column) => Object.hasOwn(state, column));
     const origin = firstByCase.get(Number(version.email_case_id));
     if (!origin) throw new Error("Email case has no surviving import origin.");
@@ -336,7 +350,7 @@ async function deleteEmailBatchRows(connection, batchId) {
   await connection.query(`DELETE FROM ${metrics} WHERE batch_id = ?`, [batchId]);
 }
 
-export async function deleteBatchById(batchId, { isEmail = false } = {}) {
+export async function deleteBatchById(batchId, { isEmail = false, historyEntry = null } = {}) {
   const connection = await pmsDb.getConnection();
   let locked = false;
   try {
@@ -345,6 +359,7 @@ export async function deleteBatchById(batchId, { isEmail = false } = {}) {
     locked=true;
     await connection.beginTransaction();
     if (isEmail) await deleteEmailBatchRows(connection, batchId);
+    await connection.query(`DELETE FROM ${pmsTables.usVisaEmployeeMappingResolutions} WHERE batch_id = ?`,[batchId]);
 
     // Remove all structured records owned by this upload, before the raw rows.
     const structuredTables = [
@@ -352,6 +367,7 @@ export async function deleteBatchById(batchId, { isEmail = false } = {}) {
       pmsTables.usVisaRawDocumentedCalls,
       pmsTables.usVisaRawSkillStatistics,
       pmsTables.usVisaRawCalls,
+      pmsTables.usVisaRawAgentInteractions,
       pmsTables.usVisaRawChats,
       pmsTables.usVisaRawAgentOccupancy,
       pmsTables.usVisaRawAgentLoginSessions,
@@ -393,6 +409,7 @@ export async function deleteBatchById(batchId, { isEmail = false } = {}) {
     const [result] = await connection.query(
       `DELETE FROM ${pmsTables.usVisaImportBatches} WHERE id = ?`, [batchId],
     );
+    if (result.affectedRows > 0 && historyEntry) await createImportHistoryLog(historyEntry, connection);
     await connection.commit();
     invalidateEmployeeKpiCache("IMPORT");
     return result.affectedRows > 0;
@@ -432,13 +449,13 @@ export async function getImportSummary(options = {}) {
       SELECT batch_id,
         SUM(CASE WHEN error_type IN ('EMPLOYEE_MAPPING','TASK_ORDER_MAPPING') AND severity = 'WARNING' THEN 1 ELSE 0 END) AS mapping_warning_events,
         SUM(CASE WHEN error_type NOT IN ('EMPLOYEE_MAPPING','TASK_ORDER_MAPPING') AND severity = 'WARNING' THEN 1 ELSE 0 END) AS genuine_warning_events,
-        COUNT(DISTINCT CASE WHEN error_type IN ('EMPLOYEE_MAPPING','TASK_ORDER_MAPPING') THEN
+        COUNT(DISTINCT CASE WHEN error_type IN ('EMPLOYEE_MAPPING','TASK_ORDER_MAPPING') AND ${unresolvedIssue()} THEN
           CONCAT(COALESCE(sheet_name,''),':',COALESCE(CAST(excel_row_number AS CHAR),CONCAT('raw-',COALESCE(CAST(raw_row_id AS CHAR),CONCAT('issue-',id))))) END) AS mapping_rows,
-        COUNT(DISTINCT CASE WHEN error_type = 'EMPLOYEE_MAPPING' AND error_code <> 'EMPLOYEE_OUT_OF_SCOPE' THEN
+        COUNT(DISTINCT CASE WHEN error_type = 'EMPLOYEE_MAPPING' AND error_code <> 'EMPLOYEE_OUT_OF_SCOPE' AND ${unresolvedIssue()} THEN
           CONCAT(COALESCE(sheet_name,''),':',COALESCE(CAST(excel_row_number AS CHAR),CONCAT('raw-',COALESCE(CAST(raw_row_id AS CHAR),CONCAT('issue-',id))))) END) AS unmapped_rows,
         COUNT(DISTINCT CASE WHEN error_type = 'TASK_ORDER_MAPPING' OR error_code = 'EMPLOYEE_OUT_OF_SCOPE' THEN
           CONCAT(COALESCE(sheet_name,''),':',COALESCE(CAST(excel_row_number AS CHAR),CONCAT('raw-',COALESCE(CAST(raw_row_id AS CHAR),CONCAT('issue-',id))))) END) AS unassigned_task_order_rows
-      FROM ${pmsTables.usVisaImportErrors}
+      FROM ${pmsTables.usVisaImportErrors} e
       GROUP BY batch_id
     ) e ON e.batch_id = b.id
   `);
@@ -620,7 +637,7 @@ export function updateRowCounters(batchId, counters = {}) {
   });
 }
 
-export function markBatchCompleted(batchId, counters = {}) {
+export function markBatchCompleted(batchId, counters = {}, historyEntry = null) {
   return updateBatchFields(batchId, {
     total_rows: counters.totalRows,
     valid_rows: counters.validRows,
@@ -631,13 +648,14 @@ export function markBatchCompleted(batchId, counters = {}) {
     status: US_VISA_BATCH_STATUSES.COMPLETED,
     error_message: null,
     completed_at: new Date(),
-  });
+  }, historyEntry);
 }
 
 export function markBatchCompletedWithErrors(
   batchId,
   counters = {},
   errorMessage = null,
+  historyEntry = null,
 ) {
   return updateBatchFields(batchId, {
     total_rows: counters.totalRows,
@@ -649,7 +667,7 @@ export function markBatchCompletedWithErrors(
     status: US_VISA_BATCH_STATUSES.COMPLETED_WITH_ERRORS,
     error_message: errorMessage,
     completed_at: new Date(),
-  });
+  }, historyEntry);
 }
 
 export function markBatchFailed(batchId, errorMessage) {

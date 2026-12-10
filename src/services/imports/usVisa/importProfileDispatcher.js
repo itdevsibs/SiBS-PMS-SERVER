@@ -17,8 +17,8 @@ export const US_VISA_IMPORT_REPORT_TYPES = Object.freeze({
   AGENT_LEVEL: "AGENT_LEVEL",
   SKILL_STATISTICS: "SKILL_STATISTICS",
   DOCUMENTED_CALLS: "DOCUMENTED_CALLS",
-  CALL_REPORT_EOD: "CALL_REPORT_EOD",
-  CHAT_REPORT_EOD: "CHAT_REPORT_EOD",
+  CALL_DETAILS: "CALL_DETAILS",
+  CHAT_DETAILS: "CHAT_DETAILS",
   AGENT_OCCUPANCY: "AGENT_OCCUPANCY",
   EMAIL_RAW_DATA: "EMAIL_RAW_DATA",
   QUALITY_AUDIT: "QUALITY_AUDIT",
@@ -48,15 +48,15 @@ const PROCESSORS_BY_REPORT_TYPE = Object.freeze({
     processWorkbook: processAgentInteractionWorkbook,
     processCsv: null,
   },
-  [US_VISA_IMPORT_REPORT_TYPES.CALL_REPORT_EOD]: {
-    domain: "CALL_REPORT_EOD",
+  [US_VISA_IMPORT_REPORT_TYPES.CALL_DETAILS]: {
+    domain: "CALL_DETAILS",
     fileType: "XLSX",
     supportedExtensions: XLSX_ONLY_EXTENSIONS,
     processWorkbook: processCallReportWorkbook,
     processCsv: null,
   },
-  [US_VISA_IMPORT_REPORT_TYPES.CHAT_REPORT_EOD]: {
-    domain: "CHAT_REPORT_EOD",
+  [US_VISA_IMPORT_REPORT_TYPES.CHAT_DETAILS]: {
+    domain: "CHAT_DETAILS",
     fileType: "XLSX",
     supportedExtensions: XLSX_ONLY_EXTENSIONS,
     processWorkbook: processChatReportWorkbook,

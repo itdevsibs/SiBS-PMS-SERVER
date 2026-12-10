@@ -1,5 +1,5 @@
 import { normalizeUsVisaTaskOrderId } from '../../../../config/usVisaTaskOrders.js';
-import { taskOrderIsRecognized, saveDailyStaffingRequirements, deleteStaffingRequirements } from '../../../../repositories/usVisa/staffingRequirementsRepository.js';
+import { taskOrderIsRecognized, saveDailyStaffingRequirements, deleteStaffingRequirements } from '../../../../repositories/usVisa/staffing/staffingRequirementsRepository.js';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export function validDate(value) {

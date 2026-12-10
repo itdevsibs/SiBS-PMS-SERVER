@@ -116,7 +116,11 @@ export async function updateEmailCaseFromSourceVersion(row = {}) {
     await conn.query(`UPDATE ${pmsTables.usVisaRawEmailCases} SET ${entries.map(([key])=>`${quote(key)} = ?`).join(",")} WHERE id = ?`,
       [...entries.map(([,v])=>v), existing.id]);
     const [[saved]] = await conn.query(`SELECT * FROM ${pmsTables.usVisaRawEmailCases} WHERE id = ?`, [existing.id]);
-    await insertAudit(conn, row, existing, saved, "UPDATE");
+    // Preserve source attribution in the previous snapshot even if the current
+    // canonical case was manually corrected. The active correction is an overlay.
+    const [[resolution]] = await conn.query(`SELECT previous_sibs_id,previous_mapping_status,previous_mapping_method FROM ${pmsTables.usVisaEmployeeMappingResolutions} WHERE canonical_domain='usVisaRawEmailCases' AND canonical_record_id=? AND email_checksum=? AND email_source_modified_on=? AND reversed_at IS NULL ORDER BY id DESC LIMIT 1`,[existing.id,existing.source_row_checksum,existing.source_modified_on]);
+    const original=resolution?{...existing,modified_by_sibs_id:resolution.previous_sibs_id,modified_by_mapping_status:resolution.previous_mapping_status,modified_by_mapping_method:resolution.previous_mapping_method}:existing;
+    await insertAudit(conn, row, original, saved, "UPDATE");
     await conn.commit();
     return { id: existing.id, classification, updated: true };
   } catch (error) {

@@ -1,3 +1,4 @@
+import {buildImportHistoryEntry} from "../../../repositories/shared/importHistoryRepository.js";
 // Orchestrates US VISA raw XLSX/CSV imports from upload through canonical storage.
 import { resolveHeroDashOccupancyPeriod } from "./agentOccupancy/heroDashOccupancyImportPolicy.js";
 import { findHeroDashOccupancyStoredFileBatch } from "../../../repositories/usVisa/occupancy/usVisaAgentOccupancyRepository.js";
@@ -718,13 +719,15 @@ export async function importUsVisaRawWorkbook(options = {}) {
     });
 
     const issueSummary = normalizeBatchIssueSummary(counters, await getImportIssueSummaryByBatchId(batch.id));
+    const historyEntry = options.historyActor ? buildImportHistoryEntry("imported", {...batch,importProfileName:profile.profileName || batch.importProfileName,importProfileCode:profileCode,sourceFilename:batch.sourceFilename || temporaryFile.originalname}, options.historyActor) : null;
     const finalBatch = hasCompletedWithErrors(counters, issueSummary)
       ? await markBatchCompletedWithErrors(
           batch.id,
           counters,
           "Import processed with validation issues.",
+          historyEntry,
         )
-      : await markBatchCompleted(batch.id, counters);
+      : await markBatchCompleted(batch.id, counters, historyEntry);
 
     if (agentPerformance) {
       agentPerformance.heapAfterImportBytes = process.memoryUsage().heapUsed;
