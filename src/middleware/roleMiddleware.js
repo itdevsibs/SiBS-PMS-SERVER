@@ -117,6 +117,93 @@ export async function requireFrontStepsAccess(req, res, next) {
   });
 }
 
+const MEDRECORDS_ROLE_BY_PERMISSION = {
+  imports: [7, 9, 11],
+  batches: [7, 9, 11, 5, 6, 10],
+  raw: [7, 9, 11],
+  ledger: [7, 9, 11],
+  reporting_read: [7, 9, 11, 5, 6, 10],
+  config_read: [7, 9, 11, 5, 6, 10],
+  config_draft: [7, 9, 11, 5],
+  config_approve: [7, 6],
+};
+
+function hasMedRecordsInterfaceClaim(user) {
+  const interfaces = Array.isArray(user?.accessibleInterfaces)
+    ? user.accessibleInterfaces
+    : [];
+  return interfaces.some((value) => {
+    const normalized = String(value || "").toLowerCase().replace(/[^a-z]/g, "");
+    return normalized === "medrecords" || normalized === "medrecordsaccount";
+  });
+}
+
+// Reuses PMS roleMiddleware + user_accessible_interfaces (frontsteps_admin_access)
+// without automatically granting access to existing non-MedRecords users.
+export function requireMedRecordsAccess(permission = "batches", options = {}) {
+  const allowedRoles = MEDRECORDS_ROLE_BY_PERMISSION[permission] || [7, 9, 11];
+  const db = options.db === undefined ? pmsDb : options.db;
+  const table = options.table || pmsTables.userAccessibleInterfaces;
+
+  return async (req, res, next) => {
+    const roleAccess = getUserAccessValue(req);
+    if (!allowedRoles.includes(roleAccess)) {
+      return res.status(403).json({
+        success: false,
+        code: "ACCOUNT_ACCESS_DENIED",
+        message: "MedRecords access denied.",
+      });
+    }
+
+    const employeeId = String(req.user?.username || "").trim();
+    if (!employeeId) {
+      return res.status(403).json({
+        success: false,
+        code: "ACCOUNT_ACCESS_DENIED",
+        message: "MedRecords access denied.",
+      });
+    }
+
+    if (db) {
+      try {
+        const [rows] = await db.execute(
+          `SELECT 1 AS allowed
+           FROM ${table}
+           WHERE TRIM(employee_id) = TRIM(?)
+             AND LOWER(REPLACE(interface_name, ' ', '')) IN ('medrecords', 'medrecordsaccount')
+           LIMIT 1`,
+          [employeeId],
+        );
+        if (rows.length > 0) {
+          return next();
+        }
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_ACCESS_DENIED",
+          message: "MedRecords interface access required.",
+        });
+      } catch (error) {
+        console.error("Unable to verify MedRecords interface access:", error);
+        return res.status(503).json({
+          success: false,
+          code: "MEDRECORDS_UNAVAILABLE",
+          message: "Unable to verify MedRecords access.",
+        });
+      }
+    }
+
+    if (hasMedRecordsInterfaceClaim(req.user)) {
+      return next();
+    }
+
+    return res.status(403).json({
+      success: false,
+      code: "ACCOUNT_ACCESS_DENIED",
+      message: "MedRecords interface access required.",
+    });
+  };
+}
+
 export function requireAdmin(
   req,
   res,
