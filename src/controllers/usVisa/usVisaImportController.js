@@ -391,6 +391,12 @@ export async function uploadUsVisaImport(req, res) {
       });
     }
 
+    if (result.rejected && getFatalCode(result) === "EMPTY_IMPORT_FILE") {
+      const message = getFatalMessage(result);
+      failImportProgress(progressToken, { message, processedRows: 0, totalRows: 0 });
+      return res.status(422).json({ success: false, code: "EMPTY_IMPORT_FILE", message, totalRows: 0 });
+    }
+
     if (result.rejected) {
       failImportProgress(progressToken, {
         message: getFatalMessage(result),

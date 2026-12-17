@@ -1,3 +1,4 @@
+import { validateWowReportingDates, wowManilaToday } from "../wowReportingDateValidation.js";
 import {
   getAgentOccupancyKpiDateBounds,
   getAgentOccupancyKpiRows,
@@ -70,6 +71,7 @@ async function getCachedValidTaskOrders() {
 
 export async function resolveOccupancyDateRange(query = {}) {
   const period = normalizeCallKpiPeriod(query.period);
+  validateWowReportingDates(period, query);
   const requestedReferenceDate = validateReferenceDate(query.referenceDate || query.reference);
   const requestedDateFrom = normalizeDate(query.from || query.dateFrom);
   const requestedDateTo = normalizeDate(query.to || query.dateTo);
@@ -118,7 +120,7 @@ export async function resolveOccupancyDateRange(query = {}) {
       dateFrom = requestedDateFrom || defaults.dateFrom;
       dateTo = requestedDateTo || defaults.dateTo;
     } else {
-      const selectedReference = bounds.maxDate || new Date().toISOString().slice(0, 10);
+      const selectedReference = bounds.maxDate || wowManilaToday();
       const resolved = resolveCallKpiDateRange({
         maxDate: bounds.maxDate,
         referenceDate: selectedReference,

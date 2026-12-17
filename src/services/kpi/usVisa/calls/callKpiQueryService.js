@@ -1,3 +1,4 @@
+import { validateWowReportingDates, wowManilaToday } from "../wowReportingDateValidation.js";
 import { resolveUsVisaKpiTargets } from '../targets/usVisaKpiTargetService.js';
 import { PINNED_VERSION_COMPARISON_WINDOW } from '../../../taskOrderManagement/taskOrderVersionReportFilters.js';
 import { normalizeTaskOrderComparisonSources, UNVERIFIABLE_DOCUMENTED_AHT } from '../../../taskOrderManagement/taskOrderComparisonSources.js';
@@ -48,7 +49,7 @@ function rangeError(message = 'The start date cannot be later than the end date.
 }
 function outOfBounds(reference, bounds) {
   if (!reference || !bounds.minDate) return false;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = wowManilaToday();
   const maxAllowed = bounds.maxDate > today ? bounds.maxDate : today;
   return reference < bounds.minDate || reference > maxAllowed;
 }
@@ -64,6 +65,8 @@ export async function resolveDocumentedAhtReportingFilter({sourceSystem, taskOrd
 export async function getWfmCallKpiDashboard(query = {}) {
   const period = normalizeCallKpiPeriod(query.period);
   const comparisonWindow = query[PINNED_VERSION_COMPARISON_WINDOW];
+  validateWowReportingDates(period, comparisonWindow && period === "custom"
+    ? { ...query, from: comparisonWindow.dateFrom, to: comparisonWindow.dateTo } : query);
   const requestedSource = String(query.sourceSystem || query.source || 'US_VISA').trim().toUpperCase();
   // Comparison-only: preserve subsets such as FUSECOM,FUSENET for queue queries.
   const sourceSystem = normalizeTaskOrderComparisonSources(requestedSource);
@@ -142,7 +145,7 @@ export async function getWfmCallKpiDashboard(query = {}) {
     dateTo=dateTo || defaults.dateTo;
   } else {
     rangeMode='reference';
-    if (reference && outOfBounds(reference,bounds)) {
+    if (period !== "weekly" && reference && outOfBounds(reference,bounds)) {
       const error=new Error(`Reference date must be between ${bounds.minDate || 'the first available date'} and ${bounds.maxDate || 'the latest available date'}.`);
       error.code='INVALID_REFERENCE_DATE';
       throw error;

@@ -25,19 +25,24 @@ import {
 import authMiddleware from "../middleware/authMiddleware.js";
 import { getReportTaskOrderVersions, compareTaskOrderReports } from "../controllers/usVisa/taskOrderVersionReportController.js";
 import { requireRole } from "../middleware/roleMiddleware.js";
+import { denyUnscopedManagementReport, requireVerifiedManagementScope } from "../middleware/usVisa/usVisaManagementScopeMiddleware.js";
 import { getUsVisaKpiTargetSettings, getUsVisaKpiTargetHistory, saveUsVisaKpiTarget } from "../controllers/usVisa/usVisaKpiTargetController.js";
 
-import { employeeKpiHandlers, requireEmployeeKpiAccess } from "../controllers/usVisa/employeeKpiController.js";
+import { employeeKpiHandlers, requireEmployeeKpiAccess, requireEmployeeIncentiveAccess, requireScopedEmployeeKpiAccess, requireManagementOperationalAccess } from "../controllers/usVisa/employeeKpiController.js";
+
+import { createManagementEodGuard } from "../middleware/usVisa/managementEodReportMiddleware.js";
 
 const router = express.Router();
 
 // Individual employee performance is more sensitive than aggregate reports.
 const employeeKpiAccess = [authMiddleware, requireEmployeeKpiAccess];
+const scopedEmployeeKpiAccess = [authMiddleware, requireScopedEmployeeKpiAccess, requireVerifiedManagementScope];
+router.get('/kpis/us-visa/management-operational/:kind', authMiddleware, requireManagementOperationalAccess, requireVerifiedManagementScope, (req,res,next)=>req.params.kind==='occupancy'?next():res.status(403).json({success:false,code:'MANAGEMENT_REPORT_RETIRED',message:'Use the EOD report interface.'}), employeeKpiHandlers.managementOperational);
 router.get('/kpis/us-visa/employee-summary', ...employeeKpiAccess, employeeKpiHandlers.summary);
-router.get('/kpis/us-visa/employee-kpi', ...employeeKpiAccess, employeeKpiHandlers.kpi);
-router.get('/kpis/us-visa/employee-incentives', ...employeeKpiAccess, employeeKpiHandlers.incentives);
-router.get('/kpis/us-visa/employee-kpi/employees/:sibsId/daily-history', ...employeeKpiAccess, employeeKpiHandlers.history);
-router.get('/kpis/us-visa/employee-kpi/employees/:sibsId', ...employeeKpiAccess, employeeKpiHandlers.employee);
+router.get('/kpis/us-visa/employee-kpi', ...scopedEmployeeKpiAccess, employeeKpiHandlers.kpi);
+router.get('/kpis/us-visa/employee-incentives', authMiddleware, requireEmployeeIncentiveAccess, employeeKpiHandlers.incentives);
+router.get('/kpis/us-visa/employee-kpi/employees/:sibsId/daily-history', ...scopedEmployeeKpiAccess, employeeKpiHandlers.history);
+router.get('/kpis/us-visa/employee-kpi/employees/:sibsId', ...scopedEmployeeKpiAccess, employeeKpiHandlers.employee);
 router.get('/kpis/us-visa/employee-kpi/configuration', ...employeeKpiAccess, employeeKpiHandlers.configuration);
 router.get('/kpis/us-visa/employee-kpi/data-coverage', ...employeeKpiAccess, employeeKpiHandlers.coverage);
 router.post('/kpis/us-visa/employee-kpi/refresh', ...employeeKpiAccess, employeeKpiHandlers.refresh);
@@ -45,6 +50,7 @@ router.post('/kpis/us-visa/employee-kpi/refresh', ...employeeKpiAccess, employee
 const requirePerformanceViewer = [
   authMiddleware,
   requireRole([5, 6, 7, 8, 9, 10]),
+  denyUnscopedManagementReport,
 ];
 
 // US Visa target configuration: WFM (9) and Super Admin (7) only.
@@ -61,13 +67,13 @@ router.get("/kpis/documented-calls-aht-report", ...requirePerformanceViewer, get
 
 router.get(
   "/kpis/calls-report",
-  ...requirePerformanceViewer,
+  authMiddleware, requireRole([5, 6, 7, 8, 9, 10]), requireVerifiedManagementScope, createManagementEodGuard('calls'),
   getCallsReport,
 );
 
 router.get(
   "/kpis/calls-report/skills",
-  ...requirePerformanceViewer,
+  authMiddleware, requireRole([5, 6, 7, 8, 9, 10]), requireVerifiedManagementScope, createManagementEodGuard('callSkills'),
   getCallsReportSkillOptions,
 );
 
@@ -79,13 +85,13 @@ router.get(
 
 router.get(
   "/kpis/skills",
-  ...requirePerformanceViewer,
+  authMiddleware, requireRole([5, 6, 7, 8, 9, 10]), requireVerifiedManagementScope, createManagementEodGuard('metadata'),
   getWfmSkills,
 );
 
 router.get(
   "/kpis/emails-report",
-  ...requirePerformanceViewer,
+  authMiddleware, requireRole([5, 6, 7, 8, 9, 10]), requireVerifiedManagementScope, createManagementEodGuard('emails'),
   getWfmEmailsReport,
 );
 
@@ -97,7 +103,7 @@ router.get(
 
 router.get(
   "/kpis/chat-report",
-  ...requirePerformanceViewer,
+  authMiddleware, requireRole([5, 6, 7, 8, 9, 10]), requireVerifiedManagementScope, createManagementEodGuard('chats'),
   getChatReport,
 );
 

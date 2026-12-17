@@ -253,8 +253,8 @@ export async function getSkillStatisticsCallsReportData(options = {}) {
   };
 }
 
-export async function getDistinctSkillStatisticsSkillsByCountry() {
-  const { conditions, values } = base();
+export async function getDistinctSkillStatisticsSkillsByCountry(options = {}) {
+  const { conditions, values } = base(options);
   const [records] = await pmsDb.query(`
     SELECT DISTINCT c.source_system, c.country_region, c.skill_name_raw
     ${JOIN} WHERE ${conditions.join(" AND ")} AND c.skill_name_raw IS NOT NULL

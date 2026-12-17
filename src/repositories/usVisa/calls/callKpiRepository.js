@@ -1,3 +1,4 @@
+import { appendManagementEodPairs } from "../../../services/usVisa/managementEodScope.js";
 import { callRate, formatCallRate } from "../../../services/kpi/usVisa/calls/callRate.js";
 import { pmsDb, pmsTables } from "../../../config/db.js";
 import { buildSkillCategoryFilter } from "../../../services/kpi/usVisa/skillCategorySql.js";
@@ -141,6 +142,7 @@ export function buildBaseFilters({
   taskOrderCountries = [],
   country = null,
   skill = null,
+  managementEodPairs,
 } = {}) {
   const conditions = [
     "c.production_date IS NOT NULL",
@@ -162,6 +164,10 @@ export function buildBaseFilters({
   appendTaskOrderFilter({ conditions, values, taskOrder, taskOrderCountries, reportType });
   appendCountryFilter({ conditions, values, country, reportType });
   appendSkillFilter({ conditions, values, skill, reportType });
+  appendManagementEodPairs(conditions, values, managementEodPairs, placeholders =>
+    reportType === 'SKILL_STATISTICS'
+      ? `(LOWER(TRIM(c.country_region)) IN (${placeholders}) OR (NULLIF(TRIM(c.country_region), '') IS NULL AND ${SKILL_STATISTICS_RAW_COUNTRY_SQL} IN (${placeholders})))`
+      : `LOWER(TRIM(c.country_region)) IN (${placeholders})`, reportType === 'SKILL_STATISTICS' ? 2 : 1);
 
   return { conditions, values };
 }

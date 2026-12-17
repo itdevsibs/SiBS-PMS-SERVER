@@ -76,11 +76,12 @@ test('Phase 7E committed-source invalidation simulation recomputes HTTP results 
 const require=createRequire(import.meta.url);
 const missing=['express','jsonwebtoken','cookie-parser'].filter(name=>{try{require.resolve(name);return false;}catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;return true;}});
 test('Phase 7E actual Express and JWT middleware over HTTP with fixture sources',{skip:missing.length?`Source-only environment lacks ${missing.join(', ')}`:false},async t=>{
-  const [{default:express},{default:jwt},{default:cookieParser},{default:auth}]=await Promise.all([import('express'),import('jsonwebtoken'),import('cookie-parser'),import('../../../../middleware/authMiddleware.js')]);
+  const [{default:express},{default:jwt},{default:cookieParser},{createAuthMiddleware}]=await Promise.all([import('express'),import('jsonwebtoken'),import('cookie-parser'),import('../../../../middleware/authMiddleware.js')]);
   const oldAdmin=process.env.JWT_ADMIN_SECRET,oldEmployee=process.env.JWT_SECRET;
   process.env.JWT_ADMIN_SECRET=randomBytes(32).toString('hex');process.env.JWT_SECRET=randomBytes(32).toString('hex');
   t.after(()=>{for(const [k,v] of [['JWT_ADMIN_SECRET',oldAdmin],['JWT_SECRET',oldEmployee]]){if(v===undefined)delete process.env[k];else process.env[k]=v;}});
-  const make=(role,kind='admin',expiresIn=600)=>jwt.sign({adminAccess:role,tokenType:kind},kind==='admin'?process.env.JWT_ADMIN_SECRET:process.env.JWT_SECRET,{expiresIn});
+  const auth=createAuthMiddleware({revalidate:async()=>({source:'ASSIGNED_ACCOUNTS'}),verifyIdentity:async()=>({})});
+  const make=(role,kind='admin',expiresIn=600)=>jwt.sign({adminAccess:kind==='admin'?role:null,tokenType:kind},kind==='admin'?process.env.JWT_ADMIN_SECRET:process.env.JWT_SECRET,{expiresIn});
   const f=fixture(),app=express();app.use(express.json());app.use(cookieParser());
   for(const [method,path,h] of routes)app[method.toLowerCase()](prefix+path,auth,requireEmployeeKpiAccess,f.handlers[h]);
   const url=await listen(t,createServer(app));const wfm=make(9),superAdmin=make(7),denied=make(5),employee=make(9,'employee'),expired=make(9,'admin',-1);

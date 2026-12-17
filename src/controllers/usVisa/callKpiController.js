@@ -57,14 +57,14 @@ export async function getCallsReport(req, res) {
       taskOrder,
       skill,
       taskOrderVersionId,
-    } = req.query;
-    const version = await getPublishedVersion(taskOrderVersionId || 'current');
-    if (taskOrder || country || (sourceSystem && sourceSystem !== 'US_VISA')) {
+    } = req.managementEod?.reportQuery || req.query;
+    const version = req.managementEod?.version || await getPublishedVersion(taskOrderVersionId || 'current');
+    if (!req.managementEod && (taskOrder || country || (sourceSystem && sourceSystem !== 'US_VISA'))) {
       validateTaskOrderReportScope(await readVersionSnapshot(version.id),req.query);
     }
     const selectedSource = sourceSystem || source || "US_VISA";
     const selectedTaskOrders = taskOrder || null;
-    const ledgerScope = await getSkillStatisticsTaskOrderCountryScope(selectedTaskOrders,version.id);
+    const ledgerScope = req.managementEod ? {countries:[...new Set(req.managementEod.pairs.flatMap(p=>p.countries))]} : await getSkillStatisticsTaskOrderCountryScope(selectedTaskOrders,version.id);
     const isDirectTo = selectedTaskOrders && String(selectedTaskOrders).split(',').every(
       (part) => /(?:^|[^A-Z0-9])TO\s*\d+(?!\d)/i.test(part.trim()));
     const taskOrderCountries = isDirectTo || !selectedTaskOrders ? ledgerScope.countries
@@ -79,13 +79,14 @@ export async function getCallsReport(req, res) {
       sourceSystem: selectedSource,
       taskOrder: taskOrder || undefined,
       taskOrderCountries,
+      managementEodPairs: req.managementEod?.pairs,
       skill: skill || undefined,
     });
 
     // If no records found for the requested date, resolve to the latest date that
     // still satisfies the current report filters.
     let resolvedDate = date;
-    if (result.rows.length === 0 && !dateFrom && !dateTo) {
+    if (!req.managementEod && result.rows.length === 0 && !dateFrom && !dateTo) {
       const dateRange = await getSkillKpiDateBounds({
         sourceSystem: selectedSource,
         taskOrder: taskOrder || undefined,

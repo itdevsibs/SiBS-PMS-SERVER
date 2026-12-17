@@ -8,7 +8,7 @@ const key=Symbol.for('importDetailsDb');globalThis[key]={query:async(sql,args)=>
 const processorExports={agentInteractionImportProcessor:'processAgentInteractionWorkbook',agentActivityImportProcessor:'processAgentActivityWorkbook',agentPerformanceBySkillImportProcessor:'processAgentPerformanceBySkillWorkbook',callImportProcessor:'processCallReportWorkbook',chatImportProcessor:'processChatReportWorkbook',agentOccupancyImportProcessor:'processAgentOccupancyWorkbook',emailRawDataImportProcessor:'processEmailRawDataWorkbook',qualityAuditImportProcessor:'processQualityAuditWorkbook',skillStatisticsImportProcessor:'processSkillStatisticsWorkbook',documentedCallImportProcessor:'processDocumentedCallWorkbook'};
 const hooks=registerHooks({load(url,ctx,next){
  if(url.endsWith('/src/config/db.js'))return {format:'module',shortCircuit:true,source:`export const pmsDb=globalThis[Symbol.for('importDetailsDb')];export const kronosDb=pmsDb,hrisDb=pmsDb;export const pmsTables=new Proxy({},{get:(_,k)=>k}),kronosTables=pmsTables,hrisTables=pmsTables;export const dbTable=(...a)=>a.join('.'),PMS_DB_NAME='pms_db';`};
- if(url.endsWith('/workbookReaderService.js'))return {format:'module',shortCircuit:true,source:`export const getWorksheetNames=w=>Object.keys(w.sheets);export const readHeaderRow=(w,s,r)=>(w.sheets[s]?.[r]||[]).map((sourceHeader,i)=>({sourceHeader,columnNumber:i+1}));`};
+ if(url.endsWith('/workbookReaderService.js'))return {format:'module',shortCircuit:true,source:`export const getCellSourceValue=c=>c?.value;export const getWorksheetNames=w=>Object.keys(w.sheets);export const readHeaderRow=(w,s,r)=>(w.sheets[s]?.[r]||[]).map((sourceHeader,i)=>({sourceHeader,columnNumber:i+1}));`};
  if(url.endsWith('/versionedCountryRows.js'))return {format:'module',shortCircuit:true,source:`export const readVersionedCountryRows=async()=>({rows:[],version:null,profiles:[]});`};
  const f=url.split('/').pop().replace(/\.js$/,'');
  if(Object.hasOwn(processorExports,f))return {format:'module',shortCircuit:true,source:`export async function ${processorExports[f]}(){}`};
@@ -25,7 +25,10 @@ for(const type of ['CALL','CHAT']){
   for(const source of ['FUSECOM','FUSENET','HERODASH'])test(`${source} ${type} validator and dispatcher resolve canonical profile`,()=>{
     const code=`${source}_${type}_DETAILS`,def=WORKBOOK_PROFILE_DEFINITIONS[code];assert.ok(def);assert.equal(def.sourceSystem,source);
     const sheets=Object.fromEntries(def.requiredSheets.map(rule=>[rule.sheetName||rule.sheetNameCandidates[0],{[rule.headerRowNumber]:rule.requiredHeaders.map(h=>Array.isArray(h)?h[0]:h)}]));
-    const result=validateWorkbookProfile({sheets,worksheets:Object.keys(sheets).map(name=>({name})),getWorksheet:name=>Object.hasOwn(sheets,name)?{name}:undefined},code);assert.equal(result.isValid,true,JSON.stringify(result.errors));
+    // Use nonempty worksheets: the validator now intentionally rejects header-only exports.
+    for (const rule of def.requiredSheets) sheets[rule.sheetName||rule.sheetNameCandidates[0]][rule.headerRowNumber+1]=['fixture-record'];
+    const worksheets=Object.entries(sheets).map(([name,rows])=>({name,rowCount:Math.max(...Object.keys(rows).map(Number)),getRow(n){return {eachCell(_opts,cb){(rows[n]||[]).forEach((value,i)=>cb({value},i+1));}};}}));
+    const result=validateWorkbookProfile({sheets,worksheets,getWorksheet:name=>worksheets.find(s=>s.name===name)},code);assert.equal(result.isValid,true,JSON.stringify(result.errors));
     const p=getUsVisaImportProcessor({reportType:`${type}_DETAILS`});assert.equal(p.domain,`${type}_DETAILS`);assert.equal(typeof p.processWorkbook,'function');
     assert.equal(WORKBOOK_PROFILE_DEFINITIONS[`${source}_${type}_REPORT_EOD`],undefined);
     if(type==='CALL')assert.equal(getCallSourceSystem(code),source);

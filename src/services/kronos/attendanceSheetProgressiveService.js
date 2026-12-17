@@ -13,16 +13,16 @@ export function createProgressiveAttendanceSheet({ fetcher, now = Date.now, log 
   const sorted = (roster, scope) => [...new Map(roster.map(e => [attendanceSheetUid(e.employeeUid), e]).filter(([id]) => id)).values()]
     .sort((a, b) => (cleanKronosEmployeeName(a.kronosName, scope.accountName) || attendanceSheetUid(a.employeeUid)).localeCompare(cleanKronosEmployeeName(b.kronosName, scope.accountName) || attendanceSheetUid(b.employeeUid)) || attendanceSheetUid(a.employeeUid).localeCompare(attendanceSheetUid(b.employeeUid)));
   const uid = e => attendanceSheetUid(e.employeeUid);
-  function sessionFor({ scope, roster, workDate, today, forceRefresh, sessionId, prefetch }) {
-    const key = `${scope.accountId}|${workDate}`;
+  function sessionFor({ scope, roster, workDate, today, forceRefresh, sessionId, prefetch, managementKey }) {
+    const key = `${scope.accountId}|${workDate}${managementKey?`|managed:${managementKey}`:""}`;
     const employees = sorted(roster, scope);
     const signature = JSON.stringify([employees, today, scope.kronosMapping, process.env.KRONOS_ATTENDANCE_SHEET_STRATEGY, process.env.KRONOS_ATTENDANCE_SHEET_CONCURRENCY]);
     let s = sessions.get(key);
     const usable = s && s.signature === signature && s.expiresAt > now();
     if (prefetch && (!usable || sessionId !== s.id || forceRefresh)) throw stale();
     if (forceRefresh || !usable) {
-      if (forceRefresh) fetcher.clearDate(workDate);
-      s = { id: randomUUID(), key, signature, employees, scope, workDate, today, started: now(), expiresAt: now() + (workDate < today ? 600_000 : 120_000), rows: new Map(), pending: new Map(), stats: {}, sourceExpiresAt: Infinity, firstPageMs: null, completedMs: null, superseded: false };
+      if (forceRefresh && !managementKey) fetcher.clearDate(workDate);
+      s = { id: randomUUID(), key, managementKey, freshLeave: Boolean(forceRefresh && managementKey), signature, employees, scope, workDate, today, started: now(), expiresAt: now() + (workDate < today ? 600_000 : 120_000), rows: new Map(), pending: new Map(), stats: {}, sourceExpiresAt: Infinity, firstPageMs: null, completedMs: null, superseded: false };
       const old = sessions.get(key);
       if (old) old.superseded = true;
       sessions.delete(key); sessions.set(key, s);
@@ -47,7 +47,7 @@ export function createProgressiveAttendanceSheet({ fetcher, now = Date.now, log 
       const job = { priority, promise: null };
       job.promise = Promise.resolve().then(async () => {
         if (s.superseded) throw stale();
-        const result = await fetcher.build({ scope: s.scope, roster: group, population: s.employees, workDate: s.workDate, today: s.today, priority: () => job.priority, progressiveBatch: true });
+        const result = await fetcher.build({ scope: s.scope, roster: group, population: s.employees, workDate: s.workDate, today: s.today, priority: () => job.priority, progressiveBatch: true, freshLeave: s.freshLeave, ...(s.managementKey?{strategy:"targeted"}:{}) });
         if (s.superseded) throw stale();
         const byId = new Map(result.rows.map(row => [uid(row), row]));
         if (byId.size !== group.length || group.some(e => !byId.has(uid(e)))) throw new Error('Incomplete Attendance Sheet batch');
@@ -62,9 +62,9 @@ export function createProgressiveAttendanceSheet({ fetcher, now = Date.now, log 
     await Promise.all(waiting);
     if (s.superseded) throw stale();
   }
-  async function read({ scope, roster, workDate, today, forceRefresh = false, sessionId = null, prefetch = false, page = 1, limit = 25, search = '', gyEmpCode = '', attendanceStatus = 'all', role = 'all' }) {
+  async function read({ scope, roster, workDate, today, forceRefresh = false, sessionId = null, prefetch = false, page = 1, limit = 25, search = '', gyEmpCode = '', attendanceStatus = 'all', role = 'all', managementKey = null }) {
     const started = now();
-    const s = sessionFor({ scope, roster, workDate, today, forceRefresh, sessionId, prefetch });
+    const s = sessionFor({ scope, roster, workDate, today, forceRefresh, sessionId, prefetch, managementKey });
     // Keep one date session and source cache for every role; only the view is scoped.
     const population = s.employees.filter(e => role === 'all' || e.organizationalRole === role);
     const term = String(search || '').trim().replace(/^SIB-\s*/i, '').toLowerCase();

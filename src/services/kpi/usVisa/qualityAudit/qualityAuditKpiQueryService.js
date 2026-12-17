@@ -1,3 +1,4 @@
+import { validateWowReportingDates, wowManilaToday } from "../wowReportingDateValidation.js";
 import {
   getQualityAuditKpiDateBounds,
   getQualityAuditKpiRows,
@@ -44,6 +45,7 @@ function throwInvalidDateRange() {
 
 export async function getWfmQualityAuditKpiDashboard(query = {}) {
   const period = normalizeCallKpiPeriod(query.period);
+  validateWowReportingDates(period, query);
   const requestedReferenceDate = validateReferenceDate(query.referenceDate || query.reference);
   const requestedDateFrom = normalizeDate(query.from || query.dateFrom);
   const requestedDateTo = normalizeDate(query.to || query.dateTo);
@@ -75,7 +77,7 @@ export async function getWfmQualityAuditKpiDashboard(query = {}) {
     dateTo = requestedDateTo || defaults.dateTo;
   } else {
     rangeMode = "reference";
-    const today = new Date().toISOString().slice(0, 10);
+    const today = wowManilaToday();
     const selectedReference = requestedReferenceDate || today;
     const resolved = resolveCallKpiDateRange({
       minDate: bounds.minDate,

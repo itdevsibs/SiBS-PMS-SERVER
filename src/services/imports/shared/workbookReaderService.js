@@ -150,14 +150,14 @@ function getSourceExtension(filePath = "") {
   return path.extname(String(filePath || "")).toLowerCase();
 }
 
-async function openCsvAsWorkbook(filePath) {
+async function openCsvAsWorkbook(filePath, { allowEmptyCsv = false } = {}) {
   try {
     const records = await readCsvRecords(filePath, { skipEmptyLines: false });
     const hasData = records.some((record) =>
       Array.isArray(record) && record.some((value) => String(value ?? "").trim() !== ""),
     );
 
-    if (!hasData) {
+    if (!hasData && !allowEmptyCsv) {
       throw new WorkbookReaderError("CSV file does not contain any data.", {
         code: WORKBOOK_READER_ERROR_CODES.INVALID_CSV_FILE,
       });
@@ -198,9 +198,9 @@ async function openCsvAsWorkbook(filePath) {
   }
 }
 
-export async function openWorkbook(filePath) {
+export async function openWorkbook(filePath, options = {}) {
   if (getSourceExtension(filePath) === ".csv") {
-    return openCsvAsWorkbook(filePath);
+    return openCsvAsWorkbook(filePath, options);
   }
 
   const workbook = new ExcelJS.Workbook();

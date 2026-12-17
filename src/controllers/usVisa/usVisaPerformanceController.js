@@ -66,6 +66,7 @@ export async function getTeamPerformance(req, res) {
     const data = await getTeamUsVisaPerformance({
       user: req.user,
       query: req.query,
+      dependencies: {resolveUsVisaOrgScope: async()=>req.usVisaManagementScope},
     });
 
     return res.json({
@@ -87,6 +88,7 @@ export async function getOperationsPerformance(req, res) {
     const data = await getOperationsUsVisaPerformance({
       user: req.user,
       query: req.query,
+      dependencies: {resolveUsVisaOrgScope: async()=>req.usVisaManagementScope},
     });
 
     return res.json({

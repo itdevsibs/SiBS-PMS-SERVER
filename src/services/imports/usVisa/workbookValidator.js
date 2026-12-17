@@ -3,6 +3,7 @@ import {
   getWorksheetNames,
   readHeaderRow,
 } from "../shared/workbookReaderService.js";
+import { EMPTY_IMPORT_FILE, EMPTY_IMPORT_MESSAGE, worksheetHasValues, isKnownMetadataOnlySheet } from "./workbookEmptyDataValidator.js";
 import { SKILL_STATISTIC_FIELD_ALIASES } from "./skillStatistics/skillStatisticsMapper.js";
 
 export const IMPORT_PROFILE_CODES = {
@@ -36,6 +37,8 @@ export const WORKBOOK_VALIDATION_ERROR_CODES = {
   MISSING_REQUIRED_SHEET: "MISSING_REQUIRED_SHEET",
   MISSING_REQUIRED_COLUMN: "MISSING_REQUIRED_COLUMN",
   UNKNOWN_COLUMN: "UNKNOWN_COLUMN",
+  EMPTY_IMPORT_FILE,
+  NO_READABLE_IMPORT_ROWS: "NO_READABLE_IMPORT_ROWS",
 };
 
 const COMMON_AGENT_LEVEL_IGNORED_HEADERS = [
@@ -1006,37 +1009,50 @@ function getSheetNameForRule(workbook, rule) {
 }
 
 function worksheetHasDataRows(workbook, sheetName, headerRowNumber) {
-  const worksheet = workbook.getWorksheet(sheetName);
-  if (!worksheet) return false;
+  return worksheetHasValues(workbook.getWorksheet(sheetName), Number(headerRowNumber || 1));
+}
 
-  for (
-    let rowNumber = Number(headerRowNumber || 1) + 1;
-    rowNumber <= worksheet.rowCount;
-    rowNumber += 1
-  ) {
-    const row = worksheet.getRow(rowNumber);
-    let hasValue = false;
-
-    row.eachCell({ includeEmpty: false }, (cell) => {
-      const value = cell?.value;
-
-      if (
-        value !== null &&
-        value !== undefined &&
-        String(
-          value && typeof value === "object" && "text" in value
-            ? value.text
-            : value,
-        ).trim() !== ""
-      ) {
-        hasValue = true;
-      }
+// Before reporting missing headers, establish that the workbook is genuinely
+// empty. An unknown nonempty worksheet remains a structural error, not empty.
+function isEmptyProfileWorkbook(workbook, definition) {
+  const rules = definition.requiredSheets;
+  const selected = rules.map(rule => ({ rule, name: getSheetNameForRule(workbook, rule) }));
+  let foundRecognizedDataSheet = false;
+  const deferred = [];
+  for (const sheet of workbook.worksheets) {
+    if (!worksheetHasValues(sheet)) continue;
+    const candidates = selected.filter(({ rule, name }) => name === sheet.name ||
+      rule.preferMatchingHeaderSheet ||
+      [rule.sheetName, ...(rule.sheetNameCandidates || [])].filter(Boolean)
+        .some(n => normalizeHeader(n) === normalizeHeader(sheet.name)));
+    const matching = candidates.find(({ rule }) => {
+      const header = findBestHeaderRowNumber(workbook, sheet.name, rule);
+      return getHeaderMatchCount(workbook, sheet.name, header, rule) === rule.requiredHeaders.length;
     });
-
-    if (hasValue) return true;
+    if (matching) {
+      const header = findBestHeaderRowNumber(workbook, sheet.name, matching.rule);
+      if (worksheetHasValues(sheet, header)) return false;
+      foundRecognizedDataSheet = true;
+      continue;
+    }
+    // Recognized pre-header export metadata only, not arbitrary workbook text.
+    if (candidates.some(({ rule, name }) => name === sheet.name &&
+      isKnownMetadataOnlySheet(sheet, rule.headerRowNumber || 1,
+        [rule.sheetName, ...(rule.sheetNameCandidates || []), definition.profileCode.replace(/_/g, " ")]))) {
+      foundRecognizedDataSheet = true;
+      continue;
+    }
+    // Dynamics may include a very-hidden metadata tab; only recognize the
+    // specific marker already used in the documented-calls workbook contract.
+    if (definition.profileCode === IMPORT_PROFILE_CODES.US_VISA_DOCUMENTED_CALLS &&
+      sheet.state === "veryHidden" &&
+      readHeaderRow(workbook, sheet.name, 1).some(h => normalizeHeader(h.sourceHeader) === "atlas_calllog:metadata")) {
+      deferred.push(sheet);
+      continue;
+    }
+    return false;
   }
-
-  return false;
+  return !deferred.length || foundRecognizedDataSheet;
 }
 
 function validateHighestPriorityNonEmptySheet(workbook, rules = [], options = {}) {
@@ -1263,6 +1279,14 @@ export function validateWorkbookProfile(
     };
   }
 
+  if (isEmptyProfileWorkbook(workbook, profileDefinition)) {
+    return {
+      isValid: false, profileCode, sourceSystem: profileDefinition.sourceSystem,
+      worksheetNames: getWorksheetNames(workbook), sheets: [], warnings: [],
+      errors: [createValidationIssue({ severity: "FATAL", code: EMPTY_IMPORT_FILE, message: EMPTY_IMPORT_MESSAGE })],
+    };
+  }
+
   const sheets = profileDefinition.selectAllNonEmptySheets
     ? profileDefinition.requiredSheets
         .filter((rule) => {
@@ -1294,6 +1318,16 @@ export function validateWorkbookProfile(
   const errors = sheets.flatMap(
     (sheet) => sheet.errors,
   );
+
+  // Never create a zero-record batch, even when a malformed workbook has
+  // values outside its recognized columns or only on unrelated worksheets.
+  if (!errors.length && !sheets.some(sheet => {
+    const columns = new Set(readHeaderRow(workbook, sheet.sheetName, sheet.headerRowNumber).map(h => h.columnNumber));
+    return worksheetHasValues(workbook.getWorksheet(sheet.sheetName), sheet.headerRowNumber, columns);
+  })) {
+    errors.push(createValidationIssue({ severity: "FATAL", code: WORKBOOK_VALIDATION_ERROR_CODES.NO_READABLE_IMPORT_ROWS,
+      message: "The workbook contains content, but no records could be read from the selected report columns. Please check the source report format." }));
+  }
 
   const warnings = sheets.flatMap(
     (sheet) => sheet.warnings,

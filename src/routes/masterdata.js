@@ -9,6 +9,9 @@ import {
 } from "../config/db.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { requireRole } from "../middleware/roleMiddleware.js";
+import { getLedgerRoleAccess } from "../services/masterdata/employeeLedgerRoleAccess.js";
+import { validTaskOrder } from "../services/usVisa/usVisaManagementAuthorization.js";
+import { requireVerifiedManagementScope, restrictManagementRead } from "../middleware/usVisa/usVisaManagementScopeMiddleware.js";
 import { calculateLedgerTenurity, getLedgerTenurityDateWarning, getLedgerEmploymentStatus, LEDGER_STATUS_SORT_SQL, todayInManila } from "../services/masterdata/employeeLedgerEmploymentStatus.js";
 import { previewUsVisaKronosLedgerSync, applyUsVisaKronosLedgerSync } from "../services/masterdata/usVisaKronosLedgerSyncService.js";
 
@@ -17,7 +20,9 @@ const router = Router();
 // Employee Ledger / Master Data is shared only by approved management roles.
 router.use(
   authMiddleware,
-  requireRole([6, 7, 9, 10, 11]),
+  requireRole([5, 6, 7, 8, 9, 10, 11]),
+  restrictManagementRead,
+  requireVerifiedManagementScope,
 );
 
 
@@ -88,6 +93,7 @@ function cleanExcelString(val) {
  */
 router.get("/accounts", async (req, res, next) => {
   try {
+    if (req.usVisaManagementScope) return res.json({success:true,accounts:["US Visa"]});
     const [rows] = await kronosDb.query(`
       SELECT DISTINCT gy_emp_account AS account
       FROM ${kronosTables.employee}
@@ -108,6 +114,11 @@ router.get("/accounts", async (req, res, next) => {
  */
 router.get("/task-orders", async (req, res, next) => {
   try {
+    const ids=req.usVisaManagementScope?.ledgerIds;
+    if (ids && !ids.length) return res.json({success:true,taskOrders:[]});
+    const scopeClause=ids ? `AND id IN (${ids.map(()=>"?").join(",")})` : "";
+    const { allowedRoles } = getLedgerRoleAccess(req.user);
+    const roleClause = allowedRoles ? `AND organizational_role IN (${allowedRoles.map(() => "?").join(",")})` : "";
     const [rows] = await pmsDb.query(`
       SELECT DISTINCT TRIM(task_order) AS taskOrder
       FROM ${pmsTables.usVisaEmployeeLedger}
@@ -116,9 +127,11 @@ router.get("/task-orders", async (req, res, next) => {
         AND task_order NOT LIKE '%#REF!%'
         AND LOWER(TRIM(task_order)) NOT LIKE '%operations manager%'
         AND LOWER(TRIM(task_order)) NOT IN ('om', '- om', 'operations manager', '- operations manager')
+      ${scopeClause}
+      ${roleClause}
       ORDER BY taskOrder ASC
-    `);
-    const taskOrders = rows.map((r) => r.taskOrder).filter(Boolean);
+    `, [...(ids || []), ...(allowedRoles || [])]);
+    const taskOrders = rows.map((r) => r.taskOrder).filter(value=>value && (!req.usVisaManagementScope || req.usVisaManagementScope.taskOrderIds.includes(validTaskOrder(value))));
     return res.json({ success: true, taskOrders });
   } catch (err) {
     console.error("Failed to fetch task orders:", err);
@@ -147,6 +160,10 @@ router.get("/ledger", async (req, res, next) => {
     if (organizationalRole && !["AGENT", "TEAM_LEADER", "MANAGER", "SENIOR_MANAGER", "NEEDS_REVIEW", "UNCLASSIFIED"].includes(organizationalRole)) {
       return res.status(400).json({ success: false, message: "Invalid organizational role filter." });
     }
+    const { allowedRoles, denied } = getLedgerRoleAccess(req.user, organizationalRole);
+    if (denied) {
+      return res.status(403).json({ success: false, message: "Organizational role is outside your Employee Ledger access." });
+    }
     if (employmentStatus && !["Active", "Inactive", "Needs Verification"].includes(employmentStatus)) {
       return res.status(400).json({ success: false, message: "Invalid employment status filter." });
     }
@@ -169,6 +186,17 @@ router.get("/ledger", async (req, res, next) => {
 
     const whereClauses = [];
     const queryParams = [];
+    const ids=req.usVisaManagementScope?.ledgerIds;
+    if (ids) {
+      whereClauses.push(ids.length ? `l.id IN (${ids.map(()=>"?").join(",")})` : "1=0");
+      queryParams.push(...ids);
+    }
+
+    // Apply before both summary/count and row queries, even when no role filter is supplied.
+    if (allowedRoles) {
+      whereClauses.push(`l.organizational_role IN (${allowedRoles.map(() => "?").join(",")})`);
+      queryParams.push(...allowedRoles);
+    }
 
     if (taskOrder && taskOrder !== "All Task Orders") {
       whereClauses.push("TRIM(l.task_order) = ?");

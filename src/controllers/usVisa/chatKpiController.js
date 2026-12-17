@@ -56,11 +56,11 @@ export async function getChatReport(req, res) {
       taskOrder,
       skill,
       taskOrderVersionId,
-    } = req.query;
+    } = req.managementEod?.reportQuery || req.query;
 
     const selectedSource = sourceSystem || source || "US_VISA";
-    const version = await getPublishedVersion(taskOrderVersionId || 'current');
-    if (taskOrder || country || sourceSystem) {
+    const version = req.managementEod?.version || await getPublishedVersion(taskOrderVersionId || 'current');
+    if (!req.managementEod && (taskOrder || country || sourceSystem)) {
       validateTaskOrderReportScope(await readVersionSnapshot(version.id),req.query);
     }
     const ownership = await getCountryOwnedReportScope(taskOrder || null,version.id);
@@ -75,11 +75,12 @@ export async function getChatReport(req, res) {
       taskOrder: taskOrder || undefined,
       skill: skill || undefined,
       ownership,
-      taskOrderCountries: ownership.taskOrderCountries,
+      taskOrderCountries: req.managementEod ? [...new Set(req.managementEod.pairs.flatMap(p=>p.countries))] : ownership.taskOrderCountries,
+      managementEodPairs: req.managementEod?.pairs,
     });
 
     let resolvedDate = date || null;
-    if ((!data || data.length === 0) && !dateFrom && !dateTo) {
+    if (!req.managementEod && (!data || data.length === 0) && !dateFrom && !dateTo) {
       const bounds = await getChatKpiDateBounds({
         sourceSystem: selectedSource,
         taskOrder: taskOrder || undefined,
@@ -105,7 +106,7 @@ export async function getChatReport(req, res) {
       }
     }
 
-    const availableTaskOrders = ownership.availableTaskOrders;
+    const availableTaskOrders = req.managementEod ? req.managementEod.taskOrders.map(o=>o.value) : ownership.availableTaskOrders;
 
     return res.json({
       success: true,

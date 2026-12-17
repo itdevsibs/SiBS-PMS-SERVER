@@ -1,5 +1,6 @@
 // Read-only compatibility API for the Task Order Ledger.
 import { pmsDb, pmsTables } from '../../config/db.js';
+import { validTaskOrder } from '../../services/usVisa/usVisaManagementAuthorization.js';
 
 export async function getTaskOrderLedger(req, res) {
   try {
@@ -12,7 +13,9 @@ export async function getTaskOrderLedger(req, res) {
     const { taskOrder, search, skill, country } = req.query;
     const keyword = String(search || '').trim().toLowerCase();
     const normalizedOrder = String(taskOrder || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const scope=req.usVisaManagementScope;
     const result = rows.filter((row) => {
+      if (scope && !scope.taskOrderIds.includes(validTaskOrder(row.task_order_code))) return false;
       if (country && country !== 'ALL' && country !== 'All Countries' &&
           String(row.country || '').trim().toLowerCase() !== String(country).trim().toLowerCase()) return false;
       if (skill && skill !== 'ALL' && skill !== 'All Skills' &&

@@ -7,6 +7,8 @@ import { kronosDb, kronosTables } from "../config/db.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { requireRole } from "../middleware/roleMiddleware.js";
 
+import { loadCredentialIdentity, identityUser } from "../services/auth/pmsAuthorizationService.js";
+
 const router = express.Router();
 
 function encryptPass(password) {
@@ -215,53 +217,36 @@ router.post("/user", async (req, res) => {
     }
 
     const [users] = await kronosDb.execute(
-      `
-        SELECT
-          user.gy_user_id AS id,
-          user.gy_user_code AS employeeCode,
-          user.gy_username AS email,
-          user.gy_password AS password,
-          user.gy_full_name AS name,
-          user.gy_user_type AS userType,
-          employee.gy_emp_id AS employeeId,
-          employee.gy_emp_email AS employeeEmail,
-          employee.gy_emp_type AS employeeType
-        FROM ${kronosTables.user} user
-        INNER JOIN ${kronosTables.employee} employee
-          ON user.gy_user_code = employee.gy_emp_code
-        WHERE TRIM(user.gy_user_code) = TRIM(?)
-          AND user.gy_user_status = 0
-        LIMIT 1
-      `,
-      [username],
-    );
-
+      `SELECT gy_user_id,gy_user_code,gy_password AS password FROM ${kronosTables.user} WHERE TRIM(gy_user_code)=TRIM(?) LIMIT 2`,[username]);
     const user = users[0];
     const passwordMatches = user
       ? isPasswordMatch(password, user.password)
       : false;
 
-    if (!user || !passwordMatches) {
+    if (users.length !== 1 || !user || !passwordMatches) {
       return res.status(401).json({
         success: false,
         message: "Invalid username or password",
       });
     }
 
+    const identity=await loadCredentialIdentity(user);
+    const live=identityUser(identity);
     return res.status(200).json({
       success: true,
       message: "Login successful",
       user: {
-        id: user.id,
-        username: user.employeeCode,
-        employeeCode: user.employeeCode,
-        email: user.email || user.employeeEmail || undefined,
-        name: user.name || undefined,
+        id: identity.userId,
+        username: identity.employeeCode,
+        employeeCode: identity.employeeCode,
+        email: live.gy_emp_email || undefined,
+        name: live.gy_emp_fullname || undefined,
         role: "agent",
       },
     });
   } catch (error) {
-    console.error("Error during login:", error);
+    if ([401,403,503].includes(error?.status)) return res.status(error.status).json({success:false,code:error.code,message:error.status===503?"Unable to verify authorization. Please retry.":"Unable to authorize the current session."});
+    console.error("Error during login:", error?.code || "LOGIN_ERROR");
 
     return res.status(500).json({
       success: false,

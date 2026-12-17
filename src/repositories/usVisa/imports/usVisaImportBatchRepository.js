@@ -584,6 +584,7 @@ export async function findCompletedBatchByFileHash(fileHash, importProfileId = n
       ON p.id = b.import_profile_id
     WHERE b.file_hash = ?
       AND b.status IN (?, ?)
+      AND b.total_rows > 0
   `;
   const params = [fileHash, ...SUCCESSFUL_IMPORT_STATUSES];
 
