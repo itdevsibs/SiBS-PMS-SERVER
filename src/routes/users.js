@@ -4,6 +4,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { kronosDb, hrisDb, pmsDb, kronosTables, hrisTables, pmsTables } from "../config/db.js";
 import authMiddleware from "../middleware/authMiddleware.js";
+import { resolvePmsAuthorization, loadCurrentIdentity, assertCurrentAdminAuthorization, authorizationError, validateAssignedRows, loadCredentialIdentity, identityUser } from "../services/auth/pmsAuthorizationService.js";
 
 const router = express.Router();
 
@@ -86,21 +87,6 @@ function buildClusterName(
   return fallbackCluster || "Corporate";
 }
 
-// Converts assigned account access levels into frontend dashboard roles.
-function getResolvedRole(adminAccess) {
-  const access = Number(adminAccess || 0);
-
-  if (access === 7) return "admin";
-  if (access === 6) return "bod";
-  if (access === 5) return "om";
-  if (access === 8) return "tl";
-  if (access === 9) return "wfm";
-  if (access === 10) return "som";
-  if (access === 11) return "frontsteps";
-
-  return "employee";
-}
-
 function getDashboardPath(adminAccess) {
   switch (Number(adminAccess || 0)) {
     case 7:
@@ -127,44 +113,6 @@ function getDashboardPath(adminAccess) {
     default:
       return "/dashboard/agent";
   }
-}
-
-function getHighestAdminAccess(assignedAccounts = []) {
-  if (!Array.isArray(assignedAccounts) || assignedAccounts.length === 0) {
-    return null;
-  }
-
-  const values = new Set(
-    assignedAccounts
-      .map((item) =>
-        Number(
-          item.adminAccess ||
-            item.admin_access ||
-            0
-        )
-      )
-      .filter(
-        (value) =>
-          Number.isFinite(value) &&
-          value > 0
-      )
-  );
-
-  const accessPriority = [
-    7,
-    6,
-    11,
-    10,
-    5,
-    9,
-    8,
-  ];
-
-  return (
-    accessPriority.find(
-      (access) => values.has(access)
-    ) || null
-  );
 }
 
 function getEmployeeDisplayName(user = {}) {
@@ -285,47 +233,43 @@ async function getAssignedAccountsByEmployee({ gyEmpId, sibsId }) {
       aa.department_id AS departmentId,
       aa.admin_access AS adminAccess,
       aa.created_at AS createdAt,
-      aa.updated_at AS updatedAt,
-
-      a.gy_acc_id AS gyAccId,
-      a.gy_acc_name AS accountName,
-      a.gy_acc_ghl_name AS ghlName,
-      a.gy_dept_id AS gyDeptId,
-
-      COALESCE(
-        d.name_department,
-        kd.name_department
-      ) AS department
-
+      aa.updated_at AS updatedAt
     FROM ${hrisTables.assignedAccounts} aa
-
-    LEFT JOIN ${kronosTables.accounts} a
-      ON CAST(a.gy_acc_id AS CHAR)
-       = CAST(aa.account_id AS CHAR)
-
-    LEFT JOIN ${kronosTables.department} d
-      ON CAST(d.id_department AS CHAR)
-       = CAST(aa.department_id AS CHAR)
-
-    LEFT JOIN ${kronosTables.department} kd
-      ON CAST(kd.id_department AS CHAR)
-       = CAST(a.gy_dept_id AS CHAR)
-
     WHERE ${where.join(" OR ")}
-
-    ORDER BY a.gy_acc_name ASC
+    ORDER BY aa.account_id ASC, aa.id ASC
     `,
     params,
   );
 
-  return (rows || []).map((row) => {
+  // Only HRIS grant rows determine access. Replica account/department names
+  // are optional presentation metadata, never authorization evidence.
+  validateAssignedRows(rows,{employeeId:gyEmpId,employeeCode:sibsId});
+  if (rows.length) {
+    try {
+      const accountIds=[...new Set(rows.map(r=>r.accountId).filter(v=>v!==null&&v!==undefined))];
+      const departmentIds=[...new Set(rows.map(r=>r.departmentId).filter(v=>v!==null&&v!==undefined))];
+      const [accounts]=accountIds.length?await hrisDb.query(`SELECT gy_acc_id,gy_acc_name,gy_acc_ghl_name,gy_dept_id FROM ${kronosTables.accounts} WHERE gy_acc_id IN (${accountIds.map(()=>'?').join(',')})`,accountIds):[[]];
+      const allDepartments=[...new Set([...departmentIds,...accounts.map(r=>r.gy_dept_id).filter(v=>v!==null&&v!==undefined)])];
+      const [departments]=allDepartments.length?await hrisDb.query(`SELECT id_department,name_department FROM ${kronosTables.department} WHERE id_department IN (${allDepartments.map(()=>'?').join(',')})`,allDepartments):[[]];
+      const accountMap=new Map(accounts.map(r=>[String(r.gy_acc_id),r]));
+      const departmentMap=new Map(departments.map(r=>[String(r.id_department),r.name_department]));
+      for(const row of rows){
+        const account=accountMap.get(String(row.accountId));
+        row.accountName=account?.gy_acc_name;
+        row.ghlName=account?.gy_acc_ghl_name;
+        row.department=departmentMap.get(String(row.departmentId))||departmentMap.get(String(account?.gy_dept_id));
+      }
+    } catch { /* Display metadata unavailable; HRIS permissions remain valid. */ }
+  }
+  rows.sort((a,b)=>safeString(a.accountName).localeCompare(safeString(b.accountName)));
+  return rows.map((row) => {
     const accountName = safeString(row.accountName);
 
     const ghlName = safeString(row.ghlName);
 
-    const accountId = safeString(row.accountId || row.gyAccId);
+    const accountId = safeString(row.accountId);
 
-    const departmentId = safeString(row.departmentId || row.gyDeptId);
+    const departmentId = safeString(row.departmentId);
 
     const clusterName = buildClusterName(accountName, ghlName);
 
@@ -365,6 +309,46 @@ async function getAssignedAccountsByEmployee({ gyEmpId, sibsId }) {
       updatedAt: row.updatedAt || "",
     };
   });
+}
+
+async function resolveLoginAccess(user,{assignedOnly=false,onTiming}={}) {
+  const identity=await loadCredentialIdentity(user,{onTiming});
+  // Replace replica metadata with the verified live identity before issuing JWTs.
+  Object.assign(user,identityUser(identity));
+  let assignedAccounts;
+  const assignedStarted=performance.now();
+  try { assignedAccounts=await getAssignedAccountsByEmployee({gyEmpId:identity.employeeId,sibsId:identity.employeeCode}); }
+  catch(error) { if(error?.status===403) throw error; throw authorizationError('ASSIGNED_ACCOUNTS_UNAVAILABLE',503); }
+  finally { onTiming?.('assignedAccountsMs',Math.round(performance.now()-assignedStarted)); }
+  const current=await resolvePmsAuthorization(identity,{assignedRows:assignedAccounts,assignedOnly});
+  return {authorization:current,assignedAccounts};
+}
+async function loadAccessibleInterfaces(code) {
+  try {
+    const [rows]=await pmsDb.execute(`SELECT interface_name FROM ${pmsTables.userAccessibleInterfaces} WHERE employee_id = ?`,[safeString(code)]);
+    return (rows||[]).map(r=>r.interface_name);
+  } catch { return []; }
+}
+function sendAuthorizationError(res,error) {
+  const status=[401,403,503].includes(error?.status)?error.status:500;
+  return res.status(status).json({success:false,code:error?.status?error.code:'AUTHORIZATION_SERVER_ERROR',message:status===503?'Unable to verify authorization. Please retry.':status===500?'Server error.':'Unable to authorize the current session.'});
+}
+async function getSessionAccess(req,user) {
+  if(req.user.tokenType!=='admin') return {role:'employee',adminAccess:null,assignedAccounts:[]};
+  const resolved=req.pmsAuthorization;
+  if(!resolved) throw authorizationError('AUTHORIZATION_CHANGED',401);
+  let assignedAccounts=[];
+  if(resolved.source==='ASSIGNED_ACCOUNTS') {
+    try { assignedAccounts=await getAssignedAccountsByEmployee({gyEmpId:req.user.gy_emp_id,sibsId:req.user.username}); }
+    catch(error) { if(error?.status===403) throw error; throw authorizationError('ASSIGNED_ACCOUNTS_UNAVAILABLE',503); }
+    // Recheck the rich response rows as well, rather than returning changed grants under an old role.
+    const current=await resolvePmsAuthorization(req.pmsIdentity||resolved.identity||await loadCurrentIdentity(req.user),{assignedRows:assignedAccounts,assignedOnly:true});
+    assertCurrentAdminAuthorization(req.user,current);
+  } else {
+    user.accountId=resolved.kronosAccountId;
+    user.account=resolved.kronosAccountName;
+  }
+  return {role:resolved.role,adminAccess:resolved.access,assignedAccounts};
 }
 
 function getPrimaryAssignedAccount(assignedAccounts = [], fallbackUser = {}) {
@@ -498,6 +482,7 @@ function buildUserResponse({
   assignedAccounts = [],
   benefits = {},
   accessibleInterfaces = [],
+  authorizationSource = "DEFAULT_EMPLOYEE",
 }) {
   const primaryAssignedAccount = getPrimaryAssignedAccount(
     assignedAccounts,
@@ -558,6 +543,7 @@ function buildUserResponse({
     role,
     tokenType,
     adminAccess,
+    authorizationSource,
 
     dashboard: getDashboardPath(adminAccess),
 
@@ -569,6 +555,8 @@ function buildUserResponse({
    EMPLOYEE LOGIN
 ================================ */
 router.post("/login", async (req, res) => {
+  const started=performance.now(), timings={};
+  const mark=(stage,from)=>{timings[stage]=Math.round(performance.now()-from);};
   try {
     const { sibsId, password } = req.body;
 
@@ -580,62 +568,14 @@ router.post("/login", async (req, res) => {
       });
     }
 
+    const credentialsStarted=performance.now();
     const [rows] = await kronosDb.query(
-      `
-        SELECT
-          u.*,
-
-          e.gy_emp_id,
-          e.gy_acc_id AS accountId,
-          e.gy_emp_fname,
-          e.gy_emp_mname,
-          e.gy_emp_lname,
-          e.gy_emp_email,
-          e.gy_dob,
-          e.gy_gender,
-          e.gy_civilstatus,
-          e.gy_home_address,
-          e.gy_emp_hiredate,
-          e.gy_contact_num,
-
-          a.gy_dept_id,
-          a.gy_acc_name AS account,
-
-          d.name_department AS department
-
-        FROM ${kronosTables.user} u
-
-        LEFT JOIN ${kronosTables.employee} e
-          ON TRIM(e.gy_emp_code)
-           = TRIM(u.gy_user_code)
-
-        LEFT JOIN ${kronosTables.accounts} a
-          ON CAST(e.gy_acc_id AS CHAR)
-           = CAST(a.gy_acc_id AS CHAR)
-
-        LEFT JOIN ${kronosTables.department} d
-          ON CAST(a.gy_dept_id AS CHAR)
-           = CAST(d.id_department AS CHAR)
-
-        WHERE
-        (
-          TRIM(u.gy_user_code)
-            = TRIM(?)
-
-          OR
-
-          TRIM(u.gy_username)
-            = TRIM(?)
-        )
-
-        AND u.gy_user_status = 0
-
-        LIMIT 1
-        `,
+      `SELECT u.gy_user_id,u.gy_user_code,u.gy_password FROM ${kronosTables.user} u WHERE (TRIM(u.gy_user_code)=TRIM(?) OR TRIM(u.gy_username)=TRIM(?)) LIMIT 2`,
       [sibsId, sibsId],
     );
 
-    if (!rows.length) {
+    mark("credentialLookupMs",credentialsStarted);
+    if (rows.length !== 1) {
       return res.status(401).json({
         success: false,
 
@@ -647,9 +587,10 @@ router.post("/login", async (req, res) => {
 
     const user = rows[0];
 
+    const passwordStarted=performance.now();
     const encryptedPassword = encryptPass(password);
 
-    const stored = Buffer.from(user.gy_password);
+    const stored = Buffer.from(String(user.gy_password || ""));
 
     const computed = Buffer.from(encryptedPassword);
 
@@ -657,6 +598,7 @@ router.post("/login", async (req, res) => {
       stored.length === computed.length &&
       crypto.timingSafeEqual(stored, computed);
 
+    mark("passwordCheckMs",passwordStarted);
     if (!passwordMatched) {
       return res.status(401).json({
         success: false,
@@ -667,26 +609,14 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    const assignedAccounts = await getAssignedAccountsByEmployee({
-      gyEmpId: user.gy_emp_id,
-
-      sibsId: user.gy_user_code,
-    });
-
-    let accessibleInterfaces = [];
-    try {
-      const [interfaceRows] = await pmsDb.execute(
-        `SELECT interface_name FROM ${pmsTables.userAccessibleInterfaces} WHERE employee_id = ?`,
-        [String(user.gy_user_code || "").trim()]
-      );
-      accessibleInterfaces = (interfaceRows || []).map((r) => r.interface_name);
-    } catch (err) {
-      console.error("Error fetching accessible interfaces for user:", err);
-    }
-
-    const adminAccess = getHighestAdminAccess(assignedAccounts);
-
-    const resolvedRole = getResolvedRole(adminAccess);
+    const authorizationStarted=performance.now();
+    const [{authorization,assignedAccounts},accessibleInterfaces]=await Promise.all([
+      resolveLoginAccess(user,{onTiming:(stage,ms)=>{timings[stage]=ms;}}),
+      (async()=>{const started=performance.now();try{return await loadAccessibleInterfaces(user.gy_user_code);}finally{mark("interfacesMs",started);}})(),
+    ]);
+    mark("authorizationAndInterfacesMs",authorizationStarted);
+    const tokenStarted=performance.now();
+    const {access:adminAccess,role:resolvedRole}=authorization;
 
     const isAdmin = [7, 6, 5, 8, 9, 10, 11].includes(
       Number(adminAccess || 0)
@@ -703,6 +633,7 @@ router.post("/login", async (req, res) => {
       : process.env.JWT_EXPIRES_IN || "1h";
 
     const tokenMetadata = getTokenMetadata(token);
+    mark("tokenMs",tokenStarted);
 
     res.clearCookie("token", buildCookieOptions());
 
@@ -735,20 +666,13 @@ router.post("/login", async (req, res) => {
         assignedAccounts,
 
         accessibleInterfaces,
+        authorizationSource:authorization.source,
       }),
     });
   } catch (error) {
-    console.error("POST /api/users/login error:", error);
-
-    return res.status(500).json({
-      success: false,
-
-      message: "Server error.",
-
-      code: "LOGIN_SERVER_ERROR",
-
-      error: error.message,
-    });
+    return sendAuthorizationError(res,error);
+  } finally {
+    if(process.env.PMS_AUTH_TIMINGS==='1') console.info("PMS login timing",{...timings,totalMs:Math.round(performance.now()-started),status:res.statusCode});
   }
 });
 
@@ -770,57 +694,13 @@ router.post("/admin-login", authMiddleware, async (req, res) => {
     }
 
     const [rows] = await kronosDb.query(
-      `
-          SELECT
-            u.*,
-
-            e.gy_emp_id,
-            e.gy_acc_id AS accountId,
-            e.gy_emp_fname,
-            e.gy_emp_mname,
-            e.gy_emp_lname,
-            e.gy_emp_email,
-            e.gy_dob,
-            e.gy_gender,
-            e.gy_civilstatus,
-            e.gy_home_address,
-            e.gy_emp_hiredate,
-            e.gy_contact_num,
-
-            a.gy_dept_id,
-            a.gy_acc_name AS account,
-
-            d.name_department AS department
-
-          FROM ${kronosTables.user} u
-
-          LEFT JOIN ${kronosTables.employee} e
-            ON TRIM(e.gy_emp_code)
-             = TRIM(u.gy_user_code)
-
-          LEFT JOIN ${kronosTables.accounts} a
-            ON CAST(e.gy_acc_id AS CHAR)
-             = CAST(a.gy_acc_id AS CHAR)
-
-          LEFT JOIN ${kronosTables.department} d
-            ON CAST(a.gy_dept_id AS CHAR)
-             = CAST(d.id_department AS CHAR)
-
-          WHERE
-            TRIM(u.gy_user_code)
-              = TRIM(?)
-
-            AND
-            u.gy_user_status = 0
-
-          LIMIT 1
-          `,
+      `SELECT u.gy_user_id,u.gy_user_code,u.gy_password FROM ${kronosTables.user} u WHERE TRIM(u.gy_user_code)=TRIM(?) LIMIT 2`,
       [sibsId],
     );
 
     const user = rows[0];
 
-    if (!user) {
+    if (rows.length !== 1 || !user) {
       return res.status(200).json({
         success: false,
 
@@ -842,26 +722,11 @@ router.post("/admin-login", authMiddleware, async (req, res) => {
       });
     }
 
-    const assignedAccounts = await getAssignedAccountsByEmployee({
-      gyEmpId: user.gy_emp_id,
-
-      sibsId: user.gy_user_code,
-    });
-
-    let accessibleInterfaces = [];
-    try {
-      const [interfaceRows] = await pmsDb.execute(
-        `SELECT interface_name FROM ${pmsTables.userAccessibleInterfaces} WHERE employee_id = ?`,
-        [String(user.gy_user_code || "").trim()]
-      );
-      accessibleInterfaces = (interfaceRows || []).map((r) => r.interface_name);
-    } catch (err) {
-      console.error("Error fetching accessible interfaces for user:", err);
-    }
-
-    const adminAccess = getHighestAdminAccess(assignedAccounts);
-
-    const resolvedRole = getResolvedRole(adminAccess);
+    if(String(user.gy_user_id)!==String(req.user.id)||safeString(user.gy_user_code)!==safeString(req.user.username)) throw authorizationError('IDENTITY_UNVERIFIED',401);
+    const [{authorization,assignedAccounts},accessibleInterfaces]=await Promise.all([
+      resolveLoginAccess(user,{assignedOnly:true}),loadAccessibleInterfaces(user.gy_user_code),
+    ]);
+    const {access:adminAccess,role:resolvedRole}=authorization;
 
     if (Number(adminAccess || 0) !== 7 || resolvedRole !== "admin") {
       return res.status(403).json({
@@ -912,18 +777,11 @@ router.post("/admin-login", authMiddleware, async (req, res) => {
         assignedAccounts,
 
         accessibleInterfaces,
+        authorizationSource:authorization.source,
       }),
     });
   } catch (error) {
-    console.error("POST /api/users/admin-login error:", error);
-
-    return res.status(500).json({
-      success: false,
-
-      message: "Server error",
-
-      error: error.message,
-    });
+    return sendAuthorizationError(res,error);
   }
 });
 
@@ -941,64 +799,8 @@ router.post("/switch-to-employee", authMiddleware, async (req, res) => {
       });
     }
 
-    const [rows] = await kronosDb.query(
-      `
-          SELECT
-            u.*,
-
-            e.gy_emp_id,
-            e.gy_acc_id AS accountId,
-            e.gy_emp_fname,
-            e.gy_emp_mname,
-            e.gy_emp_lname,
-            e.gy_emp_email,
-            e.gy_dob,
-            e.gy_gender,
-            e.gy_civilstatus,
-            e.gy_home_address,
-            e.gy_emp_hiredate,
-            e.gy_contact_num,
-
-            a.gy_dept_id,
-            a.gy_acc_name AS account,
-
-            d.name_department AS department
-
-          FROM ${kronosTables.user} u
-
-          LEFT JOIN ${kronosTables.employee} e
-            ON TRIM(e.gy_emp_code)
-             = TRIM(u.gy_user_code)
-
-          LEFT JOIN ${kronosTables.accounts} a
-            ON CAST(e.gy_acc_id AS CHAR)
-             = CAST(a.gy_acc_id AS CHAR)
-
-          LEFT JOIN ${kronosTables.department} d
-            ON CAST(a.gy_dept_id AS CHAR)
-             = CAST(d.id_department AS CHAR)
-
-          WHERE
-            TRIM(u.gy_user_code)
-              = TRIM(?)
-
-            AND
-            u.gy_user_status = 0
-
-          LIMIT 1
-          `,
-      [sibsId],
-    );
-
-    const user = rows[0];
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-
-        message: "User not found",
-      });
-    }
+    const identity=req.pmsIdentity||await loadCurrentIdentity(req.user);
+    const user=identityUser(identity);
 
     const employeeToken = signEmployeeToken(user);
 
@@ -1034,15 +836,7 @@ router.post("/switch-to-employee", authMiddleware, async (req, res) => {
       }),
     });
   } catch (error) {
-    console.error("POST /api/users/switch-to-employee error:", error);
-
-    return res.status(500).json({
-      success: false,
-
-      message: "Server error",
-
-      error: error.message,
-    });
+    return sendAuthorizationError(res,error);
   }
 });
 
@@ -1061,55 +855,11 @@ router.get("/me", authMiddleware, async (req, res) => {
       });
     }
 
-    const [rows] = await kronosDb.query(
-      `
-          SELECT
-            e.*,
+    const identity=req.pmsIdentity||await loadCurrentIdentity(req.user);
 
-            e.gy_acc_id AS accountId,
-
-            a.gy_dept_id,
-
-            a.gy_acc_name AS account,
-
-            d.name_department AS department
-
-          FROM ${kronosTables.employee} e
-
-          LEFT JOIN ${kronosTables.accounts} a
-            ON CAST(e.gy_acc_id AS CHAR)
-             = CAST(a.gy_acc_id AS CHAR)
-
-          LEFT JOIN ${kronosTables.department} d
-            ON CAST(a.gy_dept_id AS CHAR)
-             = CAST(d.id_department AS CHAR)
-
-          WHERE
-            TRIM(e.gy_emp_code)
-              = TRIM(?)
-
-          LIMIT 1
-          `,
-      [empCode],
-    );
-
-    const user = rows[0];
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-
-        message: "User not found",
-      });
-    }
-
-    const assignedAccounts = await getAssignedAccountsByEmployee({
-      gyEmpId: user.gy_emp_id,
-
-      sibsId: user.gy_emp_code,
-    });
-
-    const adminAccess = getHighestAdminAccess(assignedAccounts);
+    const currentUser=identityUser(identity);
+    const {role,adminAccess,assignedAccounts}=await getSessionAccess(req,currentUser);
+    const accessibleInterfaces=await loadAccessibleInterfaces(identity.employeeCode);
 
     const tokenMetadata = getRequestTokenMetadata(req);
 
@@ -1119,13 +869,8 @@ router.get("/me", authMiddleware, async (req, res) => {
       ...tokenMetadata,
 
       user: buildUserResponse({
-        user: {
-          ...user,
-
-          gy_user_code: user.gy_emp_code,
-        },
-
-        role: req.user.role || "employee",
+        user: currentUser,
+        role,
 
         tokenType: req.user.tokenType || "employee",
 
@@ -1134,18 +879,11 @@ router.get("/me", authMiddleware, async (req, res) => {
         assignedAccounts,
 
         accessibleInterfaces,
+        authorizationSource:req.user.tokenType==='admin'?req.pmsAuthorization.source:'DEFAULT_EMPLOYEE',
       }),
     });
   } catch (error) {
-    console.error("GET /api/users/me error:", error);
-
-    return res.status(500).json({
-      success: false,
-
-      message: "Server error",
-
-      error: error.message,
-    });
+    return sendAuthorizationError(res,error);
   }
 });
 
@@ -1171,91 +909,13 @@ router.post("/logout", (req, res) => {
 ================================ */
 router.post("/refresh", authMiddleware, async (req, res) => {
   try {
-    const isAdmin = req.user?.tokenType === "admin";
-
-    const secret = isAdmin
-      ? process.env.JWT_ADMIN_SECRET
-      : process.env.JWT_SECRET;
-
-    const expiresIn = isAdmin
-      ? process.env.JWT_ADMIN_EXPIRES_IN || "1h"
-      : process.env.JWT_EXPIRES_IN || "1h";
-
-    if (!secret) {
-      return res.status(500).json({
-        success: false,
-
-        message: "JWT secret is missing.",
-      });
-    }
-
-    const assignedAccounts = isAdmin
-      ? await getAssignedAccountsByEmployee({
-          gyEmpId: req.user?.gy_emp_id,
-
-          sibsId: req.user?.username,
-        })
-      : [];
-
-    const adminAccess = isAdmin
-      ? getHighestAdminAccess(assignedAccounts) ||
-        Number(req.user?.adminAccess || req.user?.admin_access || 0)
-      : null;
-
-    const primaryAssignedAccount = getPrimaryAssignedAccount(assignedAccounts, {
-      accountId: req.user?.accountId,
-
-      account: req.user?.account,
-
-      gy_dept_id: req.user?.deptId,
-    });
-
-    const assignedAccountIds = getAssignedAccountIds(assignedAccounts);
-
-    let accessibleInterfaces = [];
-    try {
-      const [interfaceRows] = await pmsDb.execute(
-        `SELECT interface_name FROM ${pmsTables.userAccessibleInterfaces} WHERE employee_id = ?`,
-        [String(req.user?.username || "").trim()],
-      );
-      accessibleInterfaces = (interfaceRows || []).map((row) => row.interface_name);
-    } catch (error) {
-      console.error("Error refreshing accessible interfaces:", error);
-    }
-
-    const payload = {
-      id: req.user?.id,
-
-      username: req.user?.username,
-
-      gy_emp_id: req.user?.gy_emp_id || null,
-
-      role: req.user?.role || "employee",
-
-      deptId: isAdmin
-        ? primaryAssignedAccount.departmentId || null
-        : req.user?.deptId || null,
-
-      accountId: isAdmin
-        ? primaryAssignedAccount.accountId || null
-        : req.user?.accountId || null,
-
-      account: isAdmin
-        ? primaryAssignedAccount.account || null
-        : req.user?.account || null,
-
-      assignedAccountIds,
-
-      accessibleInterfaces,
-
-      adminAccess: isAdmin ? adminAccess : null,
-
-      tokenType: req.user?.tokenType || "employee",
-    };
-
-    const token = jwt.sign(payload, secret, {
-      expiresIn,
-    });
+    const isAdmin=req.user.tokenType==='admin';
+    const identity=req.pmsIdentity||await loadCurrentIdentity(req.user);
+    const user=identityUser(identity);
+    const {role,adminAccess,assignedAccounts}=await getSessionAccess(req,user);
+    const accessibleInterfaces=await loadAccessibleInterfaces(identity.employeeCode);
+    const expiresIn=isAdmin ? process.env.JWT_ADMIN_EXPIRES_IN || '1h' : process.env.JWT_EXPIRES_IN || '1h';
+    const token=isAdmin ? signAdminToken(user,role,adminAccess,assignedAccounts,accessibleInterfaces) : signEmployeeToken(user,null,'employee',accessibleInterfaces);
 
     const tokenMetadata = getTokenMetadata(token);
 
@@ -1281,15 +941,7 @@ router.post("/refresh", authMiddleware, async (req, res) => {
       tokenType: isAdmin ? "admin" : "employee",
     });
   } catch (error) {
-    console.error("POST /api/users/refresh error:", error);
-
-    return res.status(500).json({
-      success: false,
-
-      message: "Failed to refresh session",
-
-      error: error.message,
-    });
+    return sendAuthorizationError(res,error);
   }
 });
 

@@ -1,3 +1,5 @@
+import { validateWowReportingDates } from "../wowReportingDateValidation.js";
+import { normalizeCountryOwnershipKey } from "../calls/skillStatisticsTaskOrderOwnership.js";
 import {
   getEmailKpiCountryDateBoundsRows,
   getEmailKpiRows,
@@ -93,6 +95,7 @@ async function loadHolidayRows(rows, dateFrom, dateTo) {
 
 export async function getWfmEmailKpiDashboard(query = {}) {
   const period = normalizeCallKpiPeriod(query.period);
+  validateWowReportingDates(period, query);
   const requestedReferenceDate = validateReferenceDate(query.referenceDate || query.reference);
   const requestedDateFrom = normalizeDate(query.from || query.dateFrom);
   const requestedDateTo = normalizeDate(query.to || query.dateTo);
@@ -194,7 +197,7 @@ export async function getWfmEmailKpiDashboard(query = {}) {
   };
 }
 
-export async function getWfmEmailReport(query = {}) {
+export async function getWfmEmailReport(query = {}, {eligibleCountryKeys} = {}) {
   const dateFrom = normalizeDate(query.dateFrom || query.date);
   const dateTo = normalizeDate(query.dateTo || query.date || dateFrom);
   if (dateFrom && dateTo && dateFrom > dateTo) throwInvalidDateRange();
@@ -204,7 +207,8 @@ export async function getWfmEmailReport(query = {}) {
   const schedule = await loadEmailReportingSchedule(query.taskOrderVersionId || "current");
 
   const sourceRows = await getEmailKpiRows({ dateFrom, dateTo });
-  const resolvedRows = resolveEmailReportRows(sourceRows, schedule, taskOrder);
+  const countryKeys = eligibleCountryKeys === undefined ? null : new Set(eligibleCountryKeys);
+  const resolvedRows = resolveEmailReportRows(countryKeys ? sourceRows.filter(row=>countryKeys.has(normalizeCountryOwnershipKey(row.countryRegion))) : sourceRows, schedule, taskOrder);
   const rows = resolvedRows.rows;
   const holidayResult = await loadHolidayRows(rows, dateFrom, dateTo);
 

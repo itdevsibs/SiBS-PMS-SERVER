@@ -1,3 +1,4 @@
+import {assertManagedAttendanceAccount, filterManagedAttendanceRoster, assertManagedAttendanceEmployee} from './managementAttendanceScope.js';
 import { createProgressiveAttendanceSheet } from "./attendanceSheetProgressiveService.js";
 import { attendanceSheetFetcher } from "./attendanceSheetFetchService.js";
 import {
@@ -1190,7 +1191,7 @@ export async function getLiveAttendance({
   sheetOnly = false,
   attendanceStatus = "all",
   role = "all",
-  progressive = false, prefetch = false, sessionId = null,
+  progressive = false, prefetch = false, sessionId = null, managementScope = null,
 }) {
   const range = validateDateRange(dateFrom, dateTo);
   if (range.dateFrom !== range.dateTo) {
@@ -1211,6 +1212,16 @@ export async function getLiveAttendance({
     error.status = 400;
     error.code = "ATTENDANCE_SHEET_INVALID_ROLE";
     throw error;
+  }
+  if (managementScope) {
+    if (!sheetOnly) throw Object.assign(new Error('Scoped attendance only'),{status:403});
+    if (gyEmpCode) assertManagedAttendanceEmployee(managementScope,gyEmpCode);
+    const scope=assertManagedAttendanceAccount(await resolveCallCenterOperationsAccountScope(accountId));
+    const today=getManilaTodayIso();
+    const roster=filterManagedAttendanceRoster(managementScope,await findUsVisaAttendanceSheetRoster({dateFrom:range.dateFrom,dateTo:range.dateTo,today}),range.dateFrom);
+    // Never reuse the global session or permit client-selected scope keys.
+    const result=await progressiveAttendanceSheet.read({scope,roster,workDate:range.dateFrom,today,forceRefresh,prefetch,sessionId,page:normalizePage(page),limit:normalizeLimit(limit,25),search,gyEmpCode,attendanceStatus,role,managementKey:`${managementScope.accessValue}:${managementScope.employeeUid}`});
+    return {...result,data:result.data.map(row=>({...row,rawJson:undefined}))};
   }
   if (sheetOnly && progressive) {
     const scope = await resolveCallCenterOperationsAccountScope(accountId);

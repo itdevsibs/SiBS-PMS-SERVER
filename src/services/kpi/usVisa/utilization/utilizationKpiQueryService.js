@@ -1,3 +1,4 @@
+import { validateWowReportingDates, wowManilaToday } from "../wowReportingDateValidation.js";
 import { applyProgressiveWeekWindow } from "../progressiveWeekWindow.js";
 import {
   getAgentOccupancyDailyKpiRows,
@@ -102,6 +103,7 @@ function buildTargetEmployeeRanges(rows = []) {
 
 async function resolveUtilizationDateRange(query = {}) {
   const period = normalizeCallKpiPeriod(query.period);
+  validateWowReportingDates(period, query);
   const requestedReferenceDate = validateReferenceDate(query.referenceDate || query.reference);
   const requestedDateFrom = normalizeDate(query.from || query.dateFrom);
   const requestedDateTo = normalizeDate(query.to || query.dateTo);
@@ -143,7 +145,7 @@ async function resolveUtilizationDateRange(query = {}) {
     dateTo = requestedDateTo || defaults.dateTo;
   } else {
     const selectedReference =
-      requestedReferenceDate || bounds.maxDate || new Date().toISOString().slice(0, 10);
+      requestedReferenceDate || bounds.maxDate || wowManilaToday();
     const resolved = resolveCallKpiDateRange({
       minDate: bounds.minDate,
       maxDate: bounds.maxDate,

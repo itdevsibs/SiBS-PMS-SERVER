@@ -1,3 +1,4 @@
+import { appendManagementEodPairs } from "../../../services/usVisa/managementEodScope.js";
 // Queries canonical Chat Details rows for WFM/WoW KPI reporting.
 import { pmsDb, pmsTables } from "../../../config/db.js";
 import { buildSkillCategoryFilter } from "../../../services/kpi/usVisa/skillCategorySql.js";
@@ -76,6 +77,7 @@ function buildBaseFilters({
   taskOrderCountries = [],
   country = null,
   skill = null,
+  managementEodPairs,
 } = {}) {
   const conditions = [
     "c.production_date IS NOT NULL",
@@ -97,6 +99,7 @@ function buildBaseFilters({
   appendTaskOrderFilter(conditions, values, taskOrder, taskOrderCountries);
   appendCountryFilter(conditions, values, country);
   appendSkillFilter(conditions, values, skill);
+  appendManagementEodPairs(conditions, values, managementEodPairs, placeholders => `LOWER(TRIM(c.country_region)) IN (${placeholders})`);
 
   return { conditions, values };
 }
@@ -166,18 +169,18 @@ export async function listChatValidTaskOrders() {
   return ownership.availableTaskOrders;
 }
 
-export async function getDistinctChatSkillsByCountry() {
+export async function getDistinctChatSkillsByCountry(options = {}) {
+  const {conditions,values}=buildBaseFilters(options);
   const [rows] = await pmsDb.query(
     `
       SELECT DISTINCT c.country_region, c.skill_name_raw
       ${joinSql()}
-      WHERE b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")})
-        AND p.report_type = 'CHAT_DETAILS'
+      WHERE ${options.managementEodPairs === undefined ? `b.status IN (${KPI_BATCH_STATUSES.map(() => "?").join(", ")}) AND p.report_type = 'CHAT_DETAILS'` : conditions.join(" AND ")}
         AND c.skill_name_raw IS NOT NULL
         AND TRIM(c.skill_name_raw) <> ''
       ORDER BY c.country_region ASC, c.skill_name_raw ASC
     `,
-    [...KPI_BATCH_STATUSES],
+    options.managementEodPairs === undefined ? [...KPI_BATCH_STATUSES] : values,
   );
 
   const result = {};
@@ -208,6 +211,7 @@ export async function getChatReportData({
   skill = null,
   taskOrderCountries = null,
   ownership = null,
+  managementEodPairs,
 } = {}) {
   const currentOwnership = ownership || await getCountryOwnedReportScope(taskOrder);
   const { conditions, values } = buildBaseFilters({
@@ -218,6 +222,7 @@ export async function getChatReportData({
     taskOrderCountries: taskOrderCountries ?? currentOwnership.taskOrderCountries,
     country: country && country !== "All Countries" ? country : null,
     skill,
+    managementEodPairs,
   });
 
   const identitySql = "CONCAT(COALESCE(c.source_system, ''), '|', COALESCE(c.source_chat_id, ''))";

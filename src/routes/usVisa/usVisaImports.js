@@ -25,6 +25,7 @@ import {
 } from "../../controllers/usVisa/usVisaPerformanceController.js";
 import authMiddleware from "../../middleware/authMiddleware.js";
 import { requireRole } from "../../middleware/roleMiddleware.js";
+import { denyUnscopedManagementReport } from "../../middleware/usVisa/usVisaManagementScopeMiddleware.js";
 import { usVisaUploadMiddleware } from "../../middleware/usVisa/usVisaUploadMiddleware.js";
 
 const router = express.Router();
@@ -41,11 +42,13 @@ const requireAgent = [
 const requireTeamLeader = [
   authMiddleware,
   requireRole([8]),
+  denyUnscopedManagementReport,
 ];
 
 const requireOperationsManager = [
   authMiddleware,
   requireRole([5]),
+  denyUnscopedManagementReport,
 ];
 
 const requireComparisonViewer = [

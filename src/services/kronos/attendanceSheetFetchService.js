@@ -143,7 +143,7 @@ export function createAttendanceSheetFetcher({ request = getKronosApiResponse, c
     stats.expiresAt = Math.min(stats.expiresAt, entry.expiresAt);
     return value;
   }
-  async function build({ scope, roster, population = roster, workDate, today, priority = () => 1, progressiveBatch = false, strategy = process.env.KRONOS_ATTENDANCE_SHEET_STRATEGY === 'targeted' ? 'targeted' : 'hybrid' }) {
+  async function build({ scope, roster, population = roster, workDate, today, priority = () => 1, progressiveBatch = false, freshLeave = false, strategy = process.env.KRONOS_ATTENDANCE_SHEET_STRATEGY === 'targeted' ? 'targeted' : 'hybrid' }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || !Array.isArray(roster)) throw fail('Single-date verified roster required');
     const started = now();
     const stats = { module: 'ATTENDANCE_SHEET', strategy, concurrency, requests: 0, attendanceRequests: 0, scheduleRequests: 0, leaveRequests: 0, retries: 0, cacheHits: 0, cacheMisses: 0, expiresAt: Infinity, fallbackEmployees: 0, excludedAttendanceRows: 0 };
@@ -273,7 +273,7 @@ export function createAttendanceSheetFetcher({ request = getKronosApiResponse, c
     const targetedLeaves = [];
     for (const row of candidates) {
       const account = Number(rosterMap.get(row.employeeUid)?.kronosAccountId);
-      if (!historical && (account === mainAccount || account === TL_ACCOUNT)) {
+      if (!freshLeave && !historical && (account === mainAccount || account === TL_ACCOUNT)) {
         if (!bulkGroups.has(account)) bulkGroups.set(account, []);
         bulkGroups.get(account).push(row);
       } else targetedLeaves.push(row);
@@ -281,9 +281,13 @@ export function createAttendanceSheetFetcher({ request = getKronosApiResponse, c
     async function verifyEmployeeLeave(row) {
       try {
         const uid = row.employeeUid;
-        const raw = await cached(`${workDate}|leave|employee|${uid}`, leaveTTL, () => pages(LEAVE_ENDPOINT, { ...dates, gy_emp_code: uid }, stats, leave => {
+        const retrieve = () => pages(LEAVE_ENDPOINT, { ...dates, gy_emp_code: uid }, stats, leave => {
           if (leaveRowUid(leave) !== uid) throw fail('Unexpected leave employee identity');
-        }, priority), stats);
+        }, priority);
+        // Explicit management refresh bypasses only its own employee leave cache.
+        // Do not clear or replace shared WFM source cache entries.
+        const raw = freshLeave ? await retrieve() : await cached(`${workDate}|leave|employee|${uid}`, leaveTTL, retrieve, stats);
+        if (freshLeave) stats.expiresAt = Math.min(stats.expiresAt, now() + leaveTTL);
         leaveResults.set(uid, applyAttendanceSheetLeave(row, raw));
       } catch { leaveResults.set(row.employeeUid, applyAttendanceSheetLeave(row, [], { failed: true })); }
     }

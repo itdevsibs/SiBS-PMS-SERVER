@@ -1,11 +1,11 @@
 import {
-  listStaffingRequirements, listStaffingRequirementHistory, listStaffingTaskOrders,
+  listStaffingRequirements, listPublishedStaffingRequirements, listStaffingRequirementHistory, listStaffingTaskOrders,
 } from '../../repositories/usVisa/staffing/staffingRequirementsRepository.js';
 import {
   assertDateRange, validateAndSaveRequirements, validateAndDeleteRequirements,
 } from '../../services/kpi/usVisa/staffing/staffingRequirementService.js';
 import { normalizeUsVisaTaskOrderId } from '../../config/usVisaTaskOrders.js';
-import { resolveUsVisaOrgScope } from '../../services/usVisa/usVisaOrgScopeService.js';
+import { isManagementViewer, managementDenied, assertManagementTaskOrder, currentManagedAgentCount } from '../../services/usVisa/usVisaManagementAuthorization.js';
 import { getStaffingHeadcountForDashboard } from '../../services/kpi/usVisa/staffing/staffingHeadcountQueryService.js';
 import { clearAbsenteeismCache } from '../../services/cache/absenteeismCacheService.js';
 import { staffingAuditActorCode } from '../../services/kpi/usVisa/staffing/staffingAuditActorCodes.js';
@@ -18,22 +18,18 @@ function respondError(res, error) {
   return res.status(500).json({ success: false, code: 'STAFFING_REQUIREMENTS_FAILED', message: 'Unable to process staffing requirements.' });
 }
 async function checkStaffingViewerTaskOrder(req, taskOrderId) {
-  const access = Number(req.user?.adminAccess ?? req.user?.admin_access ?? 0);
-  if (access !== 5 && String(req.user?.role || '').toLowerCase() !== 'om') return null;
-  const scope = await resolveUsVisaOrgScope(req.user);
-  const allowed = new Set(scope.taskOrderIds || []);
-  if (taskOrderId && !allowed.has(taskOrderId)) {
-    const error = new Error('Task Order is outside your assigned Operations scope.');
-    error.status = 403; error.code = 'TASK_ORDER_OUT_OF_SCOPE'; throw error;
-  }
-  return allowed;
+  if (!isManagementViewer(req.user)) return null;
+  const scope=req.usVisaManagementScope;
+  if (!scope) throw managementDenied();
+  if (taskOrderId) assertManagementTaskOrder(scope,taskOrderId);
+  return new Set(scope.taskOrderIds);
 }
 function queryFilters(req) {
   const dateFrom = String(req.query.dateFrom || '');
   const dateTo = String(req.query.dateTo || '');
   assertDateRange({ dateFrom, dateTo });
   const raw = String(req.query.taskOrderId || '').trim();
-  const taskOrderId = raw ? normalizeUsVisaTaskOrderId(raw) : null;
+  const taskOrderId = raw ? (req.usVisaManagementScope ? assertManagementTaskOrder(req.usVisaManagementScope,raw) : normalizeUsVisaTaskOrderId(raw)) : null;
   if (taskOrderId && !/^TO\d+$/.test(taskOrderId)) {
     const error = new Error('Invalid Task Order.'); error.status = 400; error.code = 'INVALID_TASK_ORDER'; throw error;
   }
@@ -46,7 +42,7 @@ export async function getStaffingRequirements(req, res) {
     if (scope && !filters.taskOrderId) {
       return res.status(400).json({success:false,code:'TASK_ORDER_REQUIRED',message:'Select an assigned Task Order.'});
     }
-    return res.json({ success: true, data: await listStaffingRequirements(filters) });
+    return res.json({ success: true, data: scope ? (await listPublishedStaffingRequirements(filters)).map(row=>({...row,status:"PUBLISHED"})) : await listStaffingRequirements(filters) });
   } catch (error) { return respondError(res, error); }
 }
 export async function getStaffingHistory(req, res) {
@@ -97,6 +93,6 @@ export async function getStaffingTaskOrders(req, res) {
   try {
     const scope = await checkStaffingViewerTaskOrder(req, null);
     const options = await listStaffingTaskOrders();
-    return res.json({ success: true, data: scope ? options.filter(r=>scope.has(r.taskOrderId)) : options });
+    return res.json({ success: true, data: scope ? options.filter(r=>scope.has(r.taskOrderId)).map(r=>({...r,currentManagedAgentCount:currentManagedAgentCount(req.usVisaManagementScope,r.taskOrderId),managedRosterAsOf:req.usVisaManagementScope.today})) : options });
   } catch (error) { return respondError(res,error); }
 }

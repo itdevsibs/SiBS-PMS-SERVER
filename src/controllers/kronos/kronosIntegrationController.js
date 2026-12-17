@@ -1,3 +1,5 @@
+import {isManagementViewer} from '../../services/usVisa/usVisaManagementAuthorization.js';
+import {assertManagedAttendanceAccount,assertManagedAttendanceEmployee} from '../../services/kronos/managementAttendanceScope.js';
 import { enrichAttendanceSheetProfiles, verifyAttendanceProfileTicket, readAttendanceProfileImage } from "../../repositories/kronos/attendanceSheetProfileRepository.js";
 import { getKronosTokenStatus } from "../../services/kronos/kronosTokenService.js";
 import { getCallCenterOperationsAccountsWithMappings } from "../../services/kronos/kronosAccountScopeService.js";
@@ -7,8 +9,9 @@ import {
   previewEmployeeTrackerHistory,
 } from "../../services/kronos/kronosAttendanceService.js";
 
-function sendControllerError(res, error) {
+function sendControllerError(res, error, management = false) {
   const status = Number(error?.status) || 500;
+  if(management && status>=500)return res.status(status).json({success:false,code:"SCOPED_ATTENDANCE_UNAVAILABLE",message:"Unable to verify the scoped attendance report. Retry later."});
   return res.status(status).json({
     success: false,
     code: error?.code || "KRONOS_INTEGRATION_ERROR",
@@ -49,12 +52,12 @@ export async function getKronosIntegrationStatus(_req, res) {
   }
 }
 
-export async function getKronosCcoAccounts(_req, res) {
+export async function getKronosCcoAccounts(req, res) {
   try {
     const accounts = await getCallCenterOperationsAccountsWithMappings();
     return res.json({
       success: true,
-      data: accounts.map((account) => ({
+      data: (isManagementViewer(req.user)?accounts.filter(account=>{try{assertManagedAttendanceAccount(account);return true;}catch{return false;}}):accounts).map((account) => ({
         accountId: account.accountId,
         accountName: account.accountName,
         departmentId: account.departmentId,
@@ -64,7 +67,7 @@ export async function getKronosCcoAccounts(_req, res) {
       })),
     });
   } catch (error) {
-    return sendControllerError(res, error);
+    return sendControllerError(res, error, isManagementViewer(req.user));
   }
 }
 
@@ -83,7 +86,8 @@ function buildQueryParams(req) {
 
 export async function getKronosAttendanceSheet(req, res) {
   try {
-    const attendance = await getLiveAttendance({ ...buildQueryParams(req), sheetOnly: true, attendanceStatus: req.query.attendanceStatus ?? "all", role: req.query.role ?? "all", progressive: req.query.progressive === "true", prefetch: req.query.prefetch === "true", sessionId: req.query.sessionId });
+    if(isManagementViewer(req.user)&&!req.usVisaManagementScope)return res.status(403).json({success:false,code:"US_VISA_SCOPE_DENIED"});
+    const attendance = await getLiveAttendance({ ...buildQueryParams(req), sheetOnly: true, attendanceStatus: req.query.attendanceStatus ?? "all", role: req.query.role ?? "all", progressive: req.query.progressive === "true", prefetch: req.query.prefetch === "true", sessionId: req.query.sessionId, managementScope: req.usVisaManagementScope });
     const result = await enrichAttendanceSheetProfiles(attendance, req.user, { prefetch: req.query.prefetch === "true" });
     res.set("Cache-Control", "private, no-store");
     return res.json({
@@ -94,7 +98,7 @@ export async function getKronosAttendanceSheet(req, res) {
       },
     });
   } catch (error) {
-    return sendControllerError(res, error);
+    return sendControllerError(res, error, isManagementViewer(req.user));
   }
 }
 
@@ -132,6 +136,7 @@ export async function getKronosLiveAttendance(req, res) {
 export async function getKronosAttendanceProfilePicture(req, res) {
   res.set("Cache-Control", "private, no-store");
   res.set("X-Content-Type-Options", "nosniff");
+  if(isManagementViewer(req.user)){try{assertManagedAttendanceEmployee(req.usVisaManagementScope,req.params.sibsId);}catch{return res.status(403).end();}}
   const ticket = verifyAttendanceProfileTicket(req.params.sibsId, req.query.ticket, req.user);
   if (!ticket) return res.status(403).end();
   const image = await readAttendanceProfileImage(ticket.filename);

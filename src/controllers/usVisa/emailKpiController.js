@@ -39,7 +39,7 @@ export async function getWfmEmailsKpi(req, res) {
 
 export async function getWfmEmailsReport(req, res) {
   try {
-    const result = await getWfmEmailReport(req.query);
+    const result = await getWfmEmailReport(req.managementEod?.reportQuery || req.query, {eligibleCountryKeys:req.managementEod?.eligibleCountryKeys});
     return res.json({
       success: true,
       data: result.rows,

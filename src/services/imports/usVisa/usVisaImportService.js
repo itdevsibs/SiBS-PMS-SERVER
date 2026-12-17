@@ -507,7 +507,7 @@ export async function importUsVisaRawWorkbook(options = {}) {
       message: "Reading source rows and headers.",
     });
     const workbookLoadStartedAt = Date.now();
-    const workbook = await openWorkbook(filePath);
+    const workbook = await openWorkbook(filePath, { allowEmptyCsv: true });
     reportImportProgress(progressToken, {
       stage: "reading",
       percent: 30,
@@ -520,27 +520,11 @@ export async function importUsVisaRawWorkbook(options = {}) {
       agentPerformance.heapAfterWorkbookBytes = process.memoryUsage().heapUsed;
     }
 
-    const workbookDateRange = getWorkbookReportDateRange(workbook,
-      profileCode === "HERODASH_AGENT_OCCUPANCY" ? "Sheet1" : null);
-    let reportDateFrom = options.reportDateFrom || workbookDateRange.reportDateFrom;
-    let reportDateTo = options.reportDateTo || workbookDateRange.reportDateTo;
-    if (profileCode === "HERODASH_AGENT_OCCUPANCY") {
-      const period = resolveHeroDashOccupancyPeriod(options, workbookDateRange);
-      if (!period.ok) {
-        return { batch: null, rejected: true, code: period.code, message: period.message,
-          profile, profileCode, fileHash, worksheetNames: getWorksheetNames(workbook), workbookValidation: null, counters };
-      }
-      ({ reportDateFrom, reportDateTo } = period);
-    }
-
     reportImportProgress(progressToken, {
       stage: "validating",
       percent: 34,
       message: "Validating file structure and required fields.",
     });
-    if (profile.reportType === "AGENT_PERFORMANCE_BY_SKILL" && !classifyPeriod(options.reportDateFrom,options.reportDateTo)) {
-      throw new UsVisaImportError("Confirm both reporting dates for Agent Performance By Skill.", {code:"REPORTING_PERIOD_REQUIRED"});
-    }
     const workbookValidationStartedAt = Date.now();
     const workbookValidation = validateWorkbookProfile(workbook, profileCode);
 
@@ -568,6 +552,22 @@ export async function importUsVisaRawWorkbook(options = {}) {
       };
     }
 
+    const workbookDateRange = getWorkbookReportDateRange(workbook,
+      profileCode === "HERODASH_AGENT_OCCUPANCY" ? "Sheet1" : null);
+    let reportDateFrom = options.reportDateFrom || workbookDateRange.reportDateFrom;
+    let reportDateTo = options.reportDateTo || workbookDateRange.reportDateTo;
+    if (profileCode === "HERODASH_AGENT_OCCUPANCY") {
+      const period = resolveHeroDashOccupancyPeriod(options, workbookDateRange);
+      if (!period.ok) {
+        return { batch: null, rejected: true, code: period.code, message: period.message,
+          profile, profileCode, fileHash, worksheetNames: getWorksheetNames(workbook), workbookValidation: null, counters };
+      }
+      ({ reportDateFrom, reportDateTo } = period);
+    }
+
+    if (profile.reportType === "AGENT_PERFORMANCE_BY_SKILL" && !classifyPeriod(options.reportDateFrom,options.reportDateTo)) {
+      throw new UsVisaImportError("Confirm both reporting dates for Agent Performance By Skill.", {code:"REPORTING_PERIOD_REQUIRED"});
+    }
     if (isEmailRawData) {
       const emailStructure = validateEmailTaskOrderWorkbookStructure(
         workbookValidation,
@@ -702,6 +702,13 @@ export async function importUsVisaRawWorkbook(options = {}) {
       sourceTimezone: occupancyMetadata?.sourceTimezone || null,
       onProgress: (progress) => reportImportProgress(progressToken, progress),
     });
+
+    // Defensive last gate: a processor that unexpectedly consumes no records
+    // is a processing failure, never a successful empty import. Keep its failed
+    // batch for investigation rather than deleting potentially committed rows.
+    if (!(counters.totalRows > 0)) {
+      throw new UsVisaImportError("No records were processed from the selected report.", { code: "NO_READABLE_IMPORT_ROWS" });
+    }
 
     if (agentPerformance) {
       agentPerformance.processorMetrics = processorMetrics || {};

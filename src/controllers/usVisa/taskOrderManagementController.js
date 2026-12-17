@@ -11,6 +11,8 @@ import {
   requireReason, requireText, validateNewCountry,
 } from '../../services/taskOrderManagement/taskOrderManagementDomain.js';
 
+import { validTaskOrder } from '../../services/usVisa/usVisaManagementAuthorization.js';
+
 const LEDGER = pmsTables.usVisaTaskOrderLedger;
 const PROFILES = pmsTables.usVisaTaskOrderLedgerProfiles;
 const HISTORY = pmsTables.usVisaTaskOrderChangeHistory;
@@ -104,7 +106,14 @@ function requiredMeta(body = {}) {
 
 export async function getTaskOrderManagement(req, res) {
   try {
-    const [rows, profiles] = await Promise.all([readRows(pmsDb), readProfiles(pmsDb)]);
+    let [rows, profiles] = await Promise.all([readRows(pmsDb), readProfiles(pmsDb)]);
+    if (req.usVisaManagementScope) {
+      profiles=profiles.filter(p=>req.usVisaManagementScope.taskOrderIds.includes(validTaskOrder(p.task_order_code)));
+      const ids=new Set(profiles.map(p=>Number(p.id)));
+      // Do not present a conflicting country as exclusively owned after hiding its other profile.
+      const mixedCountries=new Set(rows.filter(r=>!ids.has(Number(r.task_order_profile_id))).map(r=>countryKey(r.country)));
+      rows=rows.filter(r=>ids.has(Number(r.task_order_profile_id)) && !mixedCountries.has(countryKey(r.country)));
+    }
     return success(res, { countries: buildCountryAssignments(rows, profiles), skills: rows.map((row) => ({
       ...row, task_order: profiles.find((p) => Number(p.id) === Number(row.task_order_profile_id))?.task_order_name || null,
     })), profiles });
