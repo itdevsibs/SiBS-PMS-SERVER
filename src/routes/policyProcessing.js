@@ -128,7 +128,7 @@ router.get("/documents/:id/preview", async (req, res) => {
  */
 router.post(
   "/documents/:id/reprocess",
-  requireRole([7, 6, 10, 5, 9, 11]),
+  requireRole([7, 10, 5, 9, 11]),
   async (req, res) => {
     try {
       const { id } = req.params;
@@ -157,7 +157,7 @@ router.post(
  */
 router.post(
   "/documents/upload",
-  requireRole([7, 6, 10, 5, 11]),
+  requireRole([7, 10, 5, 11]),
   upload.single("file"),
   async (req, res) => {
     try {

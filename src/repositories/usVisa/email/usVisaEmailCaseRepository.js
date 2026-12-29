@@ -1,6 +1,7 @@
 // Durable current CRM email-case storage with atomic version-gated updates.
 import { pmsDb, pmsTables, PMS_DB_NAME, dbTable } from "../../../config/db.js";
 import { classifyEmailSourceRecord, EMAIL_SOURCE_RECORD_CLASSIFICATIONS as C } from "../../../services/imports/usVisa/emailRawData/emailRawDataHashService.js";
+import {compactEmailChanges} from "../../../services/imports/usVisa/emailRawData/emailCaseEvidence.js";
 
 const VERSIONS = dbTable(PMS_DB_NAME, "us_visa_email_case_versions");
 const METRICS = dbTable(PMS_DB_NAME, "us_visa_email_import_metrics");
@@ -36,23 +37,6 @@ function mapRow(r) {
     sourceModifiedOn: r.source_modified_on, sourceContentHash: r.source_content_hash,
   };
 }
-function state(row) {
-  if (!row) return null;
-  const obj = { ...row };
-  // Do not duplicate large import provenance or unrelated timestamps in each audit record.
-  for (const key of ["created_at", "uploaded_date", "updated_at", "source_row_number", "raw_import_row_id", "batch_id", "import_profile_id"]) delete obj[key];
-  return obj;
-}
-async function insertAudit(conn, record, before, after, action) {
-  await conn.query(`INSERT INTO ${VERSIONS}
-    (email_case_id,source_case_id,batch_id,raw_import_row_id,action,previous_status,new_status,
-     source_row_checksum,source_modified_on,previous_state_json,new_state_json)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [
-    after.id, after.source_case_id, record.batchId, record.rawImportRowId, action,
-    before?.status ?? null, after.status, after.source_row_checksum, after.source_modified_on,
-    json(state(before)), json(state(after)),
-  ]);
-}
 
 export async function findEmailCasesBySourceCaseIds(caseIds = []) {
   const ids = [...new Set(caseIds.map((v) => String(v || "").toLowerCase().trim()).filter(Boolean))];
@@ -68,20 +52,8 @@ export async function insertEmailCasesWithDuplicateProtection(rows = []) {
     await conn.beginTransaction();
     const sql = `INSERT INTO ${pmsTables.usVisaRawEmailCases} (${INSERT_COLUMNS.map(quote).join(",")}) VALUES ?`;
     await conn.query(sql, [rows.map(insertValues)]);
-    const ids = rows.map((r) => r.source_case_id);
-    const [saved] = await conn.query(`SELECT * FROM ${pmsTables.usVisaRawEmailCases} WHERE source_case_id IN (${placeholders(ids)})`, ids);
-    const byId = new Map(saved.map((r) => [r.source_case_id, r]));
-    const auditRows = rows.map((row) => {
-      const savedRow = byId.get(row.source_case_id);
-      if (!savedRow) throw new Error("Email case insert could not be verified.");
-      return [savedRow.id, savedRow.source_case_id, row.batchId, row.rawImportRowId,
-        "INSERT", null, savedRow.status, savedRow.source_row_checksum,
-        savedRow.source_modified_on, null, json(state(savedRow))];
-    });
-    // Bulk audit and canonical inserts share one transaction per chunk.
-    await conn.query(`INSERT INTO ${VERSIONS}
-      (email_case_id,source_case_id,batch_id,raw_import_row_id,action,previous_status,new_status,
-       source_row_checksum,source_modified_on,previous_state_json,new_state_json) VALUES ?`, [auditRows]);
+    // A new case is already represented by the immutable raw source row and
+    // the canonical record. Do not write a redundant INSERT version snapshot.
     await conn.commit();
     return { affectedCount: rows.length };
   } catch (error) {
@@ -104,23 +76,28 @@ export async function updateEmailCaseFromSourceVersion(row = {}) {
       await conn.rollback();
       return { id: existing.id, classification, updated: false };
     }
-    const values = insertValues(row);
-    const changed = {};
-    INSERT_COLUMNS.forEach((column, i) => { changed[column] = values[i]; });
-    // Historical first-import identifiers and profile/row number are immutable.
-    for (const col of ["batch_id", "raw_import_row_id", "import_profile_id", "source_row_number"]) delete changed[col];
-    // Missing export-layout columns are not the same as explicit empty values.
-    if (!row.has_case_number) delete changed.case_number;
-    if (!row.has_description) delete changed.description_json;
-    const entries = Object.entries(changed);
-    await conn.query(`UPDATE ${pmsTables.usVisaRawEmailCases} SET ${entries.map(([key])=>`${quote(key)} = ?`).join(",")} WHERE id = ?`,
-      [...entries.map(([,v])=>v), existing.id]);
-    const [[saved]] = await conn.query(`SELECT * FROM ${pmsTables.usVisaRawEmailCases} WHERE id = ?`, [existing.id]);
-    // Preserve source attribution in the previous snapshot even if the current
-    // canonical case was manually corrected. The active correction is an overlay.
-    const [[resolution]] = await conn.query(`SELECT previous_sibs_id,previous_mapping_status,previous_mapping_method FROM ${pmsTables.usVisaEmployeeMappingResolutions} WHERE canonical_domain='usVisaRawEmailCases' AND canonical_record_id=? AND email_checksum=? AND email_source_modified_on=? AND reversed_at IS NULL ORDER BY id DESC LIMIT 1`,[existing.id,existing.source_row_checksum,existing.source_modified_on]);
-    const original=resolution?{...existing,modified_by_sibs_id:resolution.previous_sibs_id,modified_by_mapping_status:resolution.previous_mapping_status,modified_by_mapping_method:resolution.previous_mapping_method}:existing;
-    await insertAudit(conn, row, original, saved, "UPDATE");
+    const {conflicts,changes,payload} = compactEmailChanges({existing,incoming:row});
+    if (conflicts.length) {
+      await conn.rollback();
+      return {id:existing.id,classification:C.VERSION_CONFLICT,updated:false,conflicts};
+    }
+    const entries=Object.entries(changes);
+    if (!entries.length) {
+      // A later source Modified On necessarily changes canonical provenance.
+      throw new Error('A newer Email source record did not change any canonical fields.');
+    }
+    await conn.query(`UPDATE ${pmsTables.usVisaRawEmailCases} SET ${entries.map(([col])=>`${quote(col)} = ?`).join(', ')} WHERE id=?`,
+      [...entries.map(([,delta])=>delta.new),existing.id]);
+    const [[saved]]=await conn.query(`SELECT * FROM ${pmsTables.usVisaRawEmailCases} WHERE id=?`,[existing.id]);
+    if(!saved) throw new Error('Email source update could not be verified.');
+    await conn.query(`INSERT INTO ${VERSIONS}
+      (email_case_id,source_case_id,batch_id,raw_import_row_id,action,previous_status,new_status,
+       source_row_checksum,source_modified_on,previous_state_json,new_state_json)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,[
+      saved.id,saved.source_case_id,row.batchId,row.rawImportRowId,'UPDATE',
+      existing.status??null,saved.status??null,saved.source_row_checksum,saved.source_modified_on,
+      null,json(payload),
+    ]);
     await conn.commit();
     return { id: existing.id, classification, updated: true };
   } catch (error) {

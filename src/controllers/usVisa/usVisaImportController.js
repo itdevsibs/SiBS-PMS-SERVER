@@ -1,7 +1,7 @@
 import {resolveImportHistoryActor,buildImportHistoryEntry} from "../../repositories/shared/importHistoryRepository.js";
 import { createEmployeeMappingResolver } from "../../services/imports/usVisa/employeeMappingResolverService.js";
 import { invalidateEmployeeKpiCache } from "../../services/cache/employeeKpiCacheService.js";
-import { invalidateWfmImportedKpiCache } from "../../services/cache/wfmImportedKpiCacheService.js";
+import { invalidateWfmImportedKpiCache, readCachedWfmImportedKpi } from "../../services/cache/wfmImportedKpiCacheService.js";
 // Thin HTTP controller for US VISA raw import uploads.
 import fs from "fs/promises";
 
@@ -24,7 +24,17 @@ import {
   getImportProgress,
   initializeImportProgress,
 } from "../../services/imports/usVisa/importProgressTracker.js";
-import { getCalendarDay, getCalendarMonth, parseCalendarRequest } from "../../repositories/usVisa/imports/usVisaImportCalendarRepository.js";
+import {
+  getCalendarDay,
+  getCalendarMonth,
+  getCalendarRange,
+  parseCalendarRangeRequest,
+  parseCalendarRequest,
+} from "../../repositories/usVisa/imports/usVisaImportCalendarRepository.js";
+import {
+  getProductionCoverage,
+  parseProductionCoverageRequest,
+} from "../../repositories/usVisa/imports/usVisaProductionCoverageRepository.js";
 import {
   deleteBatchById,
   findBatchByIdOrCode,
@@ -567,7 +577,7 @@ export async function getUsVisaImportCalendarDay(req, res) {
     const batches = mappedBatches.map((batch) =>
       pickBatchResponse(batch, issues.get(Number(batch.id)), emailMetricsByBatch.get(Number(batch.id))));
     return res.json({
-      success: true, date: filters.day, dateMode: filters.dateMode, data: batches,
+      success: true, date: filters.day, hour: filters.hour, dateMode: filters.dateMode, data: batches,
       pagination: { page: filters.page, limit: filters.limit, total: result.total,
         totalPages: Math.max(1, Math.ceil(result.total / filters.limit)) },
     });
@@ -575,6 +585,66 @@ export async function getUsVisaImportCalendarDay(req, res) {
     if (error.status === 400) return res.status(400).json({ success: false, message: error.message });
     console.error("GET /api/us-visa/imports/calendar/day error:", { code: error.code, message: error.message });
     return res.status(500).json({ success: false, code: "IMPORT_CALENDAR_DAY_ERROR", message: "Unable to load imports for this date." });
+  }
+}
+
+export async function getUsVisaImportCalendarRange(req, res) {
+  try {
+    const filters = parseCalendarRangeRequest(req.query);
+    const result = await getCalendarRange(filters);
+    const mappedBatches = result.batches.map(mapBatchRow);
+    const issues = await getImportIssueSummariesByBatchIds(mappedBatches.map((batch) => batch.id));
+    const emailMetricsByBatch = await getEmailImportMetricsByBatchIds(
+      mappedBatches.filter((batch) => batch.importProfileCode === "US_VISA_EMAIL_RAW_DATA").map((batch) => batch.id),
+    );
+    const batches = mappedBatches.map((batch) =>
+      pickBatchResponse(batch, issues.get(Number(batch.id)), emailMetricsByBatch.get(Number(batch.id))),
+    );
+    return res.json({
+      success: true,
+      startDate: filters.startDate,
+      endDate: filters.endDate,
+      data: batches,
+      totalsByDate: result.totalsByDate,
+      truncated: result.truncated,
+    });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ success: false, message: error.message });
+    console.error("GET /api/us-visa/imports/calendar/range error:", { code: error.code, message: error.message });
+    return res.status(500).json({ success: false, code: "IMPORT_CALENDAR_RANGE_ERROR", message: "Unable to load upload timeline for this range." });
+  }
+}
+
+export async function getUsVisaProductionCoverage(req, res) {
+  try {
+    const filters = parseProductionCoverageRequest(req.query);
+    const cacheKey = {
+      startDate: filters.startDate,
+      endDate: filters.endDate,
+      reportTypes: filters.reportTypeKeys,
+      tool: filters.tool,
+      account: filters.account,
+      taskOrder: filters.taskOrder,
+    };
+    const { data } = await readCachedWfmImportedKpi(
+      "productionCoverage",
+      cacheKey,
+      () => getProductionCoverage(filters),
+    );
+    return res.json({ success: true, ...data });
+  } catch (error) {
+    if (error.status === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    console.error("GET /api/us-visa/imports/production-coverage error:", {
+      code: error.code,
+      message: error.message,
+    });
+    return res.status(500).json({
+      success: false,
+      code: "IMPORT_PRODUCTION_COVERAGE_ERROR",
+      message: "Unable to load production-date coverage.",
+    });
   }
 }
 
@@ -724,13 +794,25 @@ export async function getUsVisaImportRawData(req, res) {
     const emailVersionJoin = isEmailRawData
       ? ` LEFT JOIN ${dbTable(PMS_DB_NAME, "us_visa_email_case_versions")} ev ON ev.raw_import_row_id = r.id`
       : "";
-    const emailResolutionJoin = isEmailRawData ? ` LEFT JOIN ${pmsTables.usVisaEmployeeMappingResolutions} mr ON mr.email_version_id=ev.id AND mr.reversed_at IS NULL AND mr.canonical_domain='usVisaRawEmailCases'` : ` LEFT JOIN ${pmsTables.usVisaEmployeeMappingResolutions} mr ON mr.batch_id=r.batch_id AND mr.active_raw_row_id=r.id`;
-    const mappingJoin = ` LEFT JOIN ${mappingTable} m ON m.raw_import_row_id = r.id${emailVersionJoin}${emailResolutionJoin}`;
+    const emailResolutionJoin = isEmailRawData
+      ? ` LEFT JOIN ${pmsTables.usVisaEmployeeMappingResolutions} mr ON mr.batch_id=r.batch_id
+        AND mr.raw_import_row_id=r.id AND mr.reversed_at IS NULL
+        AND mr.canonical_domain='usVisaRawEmailCases'
+        AND (mr.email_version_id=ev.id OR (mr.email_version_id IS NULL AND ev.id IS NULL))`
+      : ` LEFT JOIN ${pmsTables.usVisaEmployeeMappingResolutions} mr ON mr.batch_id=r.batch_id AND mr.active_raw_row_id=r.id`;
+    // New Email INSERTs no longer create version snapshots. Resolve the case
+    // by immutable CRM UUID, while still supporting legacy UPDATE snapshots.
+    const emailCaseJoin = `m.source_case_id=LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(r.row_json, '$."(Do Not Modify) Case"'))))`;
+    const mappingJoin = ` LEFT JOIN ${mappingTable} m ON ${isEmailRawData?emailCaseJoin:'m.raw_import_row_id = r.id'}${emailVersionJoin}${emailResolutionJoin}`;
+    const emailVersionField = field => `COALESCE(
+      NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.attribution.${field}')), 'null'),
+      NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.${field}')), 'null'),
+      m.${field})`;
     const mappingStatusSql = isEmailRawData
-      ? `CASE WHEN mr.id IS NOT NULL THEN mr.resolved_mapping_status WHEN ev.id IS NOT NULL THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.modified_by_mapping_status')), 'null') ELSE m.modified_by_mapping_status END`
+      ? `CASE WHEN mr.id IS NOT NULL THEN mr.resolved_mapping_status ELSE ${emailVersionField('modified_by_mapping_status')} END`
       : `m.${mappingStatusCol}`;
     const employeeUidSql = isEmailRawData
-      ? `CASE WHEN mr.id IS NOT NULL THEN mr.resolved_sibs_id WHEN ev.id IS NOT NULL THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(ev.new_state_json, '$.modified_by_sibs_id')), 'null') ELSE m.modified_by_sibs_id END`
+      ? `CASE WHEN mr.id IS NOT NULL THEN mr.resolved_sibs_id ELSE ${emailVersionField('modified_by_sibs_id')} END`
       : `m.${employeeUidCol}`;
 
     // A duplicate/invalid raw row generally has no canonical mapping row.

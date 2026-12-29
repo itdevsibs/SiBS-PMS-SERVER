@@ -10,9 +10,10 @@ import {validateDailyDate} from '../../services/kpi/usVisa/employeeKpi/employeeD
 
 const failure=(code,status=400)=>Object.assign(new Error(code),{code,status});
 const own=(o,k)=>Object.hasOwn(o,k);
-const allowedRoles=new Set([7,9]);
-const incentiveRoles=new Set([7,9]);
-const scopedRoles=new Set([5,7,8,9]);
+const allowedRoles=new Set([6,7,9]);
+const refreshRoles=new Set([7,9]);
+const incentiveRoles=new Set([6,7,9]);
+const scopedRoles=new Set([5,6,7,8,9]);
 const managementRoles=new Set([5,8]);
 const managementOperationalMetrics=Object.freeze({
   calls:['handledCalls','callHandlingSeconds','generalAhtSeconds','documentedCalls','documentedHandlingSeconds','documentedAhtSeconds'],
@@ -65,6 +66,7 @@ function requirePrivilegedEmployeeReport(req,res,next,roles){
   if(!u||u.tokenType!=='admin'||!['admin','bearer'].includes(u.tokenSource)||!roles.has(role)){return res.status(403).json({success:false,code:'ACCESS_DENIED',message:publicErrors.ACCESS_DENIED[1]});}
   return next();
 }
+export function requireEmployeeKpiRefreshAccess(req,res,next){return requirePrivilegedEmployeeReport(req,res,next,refreshRoles);}
 export function requireEmployeeKpiAccess(req,res,next){return requirePrivilegedEmployeeReport(req,res,next,allowedRoles);}
 export function requireScopedEmployeeKpiAccess(req,res,next){return requirePrivilegedEmployeeReport(req,res,next,scopedRoles);}
 export function requireManagementOperationalAccess(req,res,next){return requirePrivilegedEmployeeReport(req,res,next,managementRoles);}

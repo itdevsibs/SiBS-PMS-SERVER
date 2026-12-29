@@ -3,7 +3,7 @@
 // Never cache an HTTP response or credentials; only the resolved report payload.
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_ENTRIES = 200;
-const REPORTS = ['calls', 'emails', 'qualityAudit'];
+const REPORTS = ['calls', 'emails', 'qualityAudit', 'productionCoverage'];
 const stores = new Map(REPORTS.map((report) => [report, {
   completed: new Map(),
   pending: new Map(),

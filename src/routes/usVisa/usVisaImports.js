@@ -8,6 +8,8 @@ import {
   getUsVisaImportConfig,
   getUsVisaImportCalendar,
   getUsVisaImportCalendarDay,
+  getUsVisaImportCalendarRange,
+  getUsVisaProductionCoverage,
   getUsVisaImportProgress,
   getUsVisaImportRawData,
   getUsVisaImportSummary,
@@ -102,6 +104,8 @@ router.get(
 
 router.get("/imports/calendar", ...requireWfm, getUsVisaImportCalendar);
 router.get("/imports/calendar/day", ...requireWfm, getUsVisaImportCalendarDay);
+router.get("/imports/calendar/range", ...requireWfm, getUsVisaImportCalendarRange);
+router.get("/imports/production-coverage", ...requireWfm, getUsVisaProductionCoverage);
 
 router.get(
   "/imports/:batchId",

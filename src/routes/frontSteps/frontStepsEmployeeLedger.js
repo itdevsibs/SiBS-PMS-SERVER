@@ -1,7 +1,10 @@
 import express from 'express';
+import authMiddleware from '../../middleware/authMiddleware.js';
+import {requireFrontStepsAccess} from '../../middleware/roleMiddleware.js';
 import { pmsDb, dbTable, PMS_DB_NAME } from '../../config/db.js';
 
 const router = express.Router();
+router.use(authMiddleware, requireFrontStepsAccess);
 const ledgerTable = () => dbTable(PMS_DB_NAME, 'frontsteps_employee_ledger');
 
 const mapRow = (row) => ({

@@ -1,3 +1,4 @@
+import { bodReportRouteAllowed, isBodAuthorization } from "./bodReportAccess.js";
 // Central role resolution. Authentication and operational scope are separate checks.
 import { normalizeLedgerDate, todayInManila } from "../masterdata/employeeLedgerEmploymentStatus.js";
 export const KRONOS_ACCOUNT_ROLE_MAP = Object.freeze(Object.fromEntries([
@@ -146,6 +147,7 @@ export async function revalidateAdminSession(session,{loadIdentity=loadCurrentId
 // Only explicitly scoped management read endpoints are enabled for OM/TL.
 const managementReads=new Set(['/api/masterdata/accounts','/api/masterdata/task-orders','/api/masterdata/ledger','/api/wfm/task-order-ledger','/api/wfm/task-order-ledger/management','/api/wfm/staffing-requirements/task-orders','/api/wfm/staffing-requirements','/api/kronos/accounts','/api/kronos/attendance-sheet']);
 export function fallbackRouteAllowed(resolved,method,url) {
+  if(isBodAuthorization(resolved)) return bodReportRouteAllowed(method,url);
   if(resolved.source!=='KRONOS_FALLBACK') return true;
   const path=String(url??'').split('?')[0].replace(/\/+$/,'');
   if(method==='GET'&&path==='/api/users/me') return true;

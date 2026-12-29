@@ -1,6 +1,7 @@
 import {createImportHistoryLog} from "../../shared/importHistoryRepository.js";
 import { unresolvedIssue } from "./usVisaImportErrorRepository.js";
 import { invalidateEmployeeKpiCache } from "../../../services/cache/employeeKpiCacheService.js";
+import {emailCaseIdentityHash,reconstructEmailCaseFromSources} from "../../../services/imports/usVisa/emailRawData/emailCaseEvidence.js";
 // Persists US VISA import batch lifecycle records in the PMS database.
 import crypto from "crypto";
 
@@ -265,89 +266,123 @@ export async function findBatchByIdOrCode(identifier) {
   return mapBatchRow(rows[0]);
 }
 
-// Only the current-case columns kept in Email version snapshots are restored.
-// This lets a bad upload be removed without erasing a different upload's case.
-const EMAIL_STATE_COLUMNS = [
-  "source_case_id", "source_row_checksum", "source_modified_on", "owner_raw",
-  "status", "modified_by_raw", "modified_by_sibs_id", "modified_by_mapping_status",
-  "modified_by_mapping_method", "case_age", "created_on", "resolution_date",
-  "escalated_on", "case_number", "description_json", "country_region",
-  "source_content_hash",
+// Email canonical cases are reconstructible projections of surviving raw uploads.
+// Changesets are evidence of updates, not the source of truth for restoration.
+const EMAIL_REBUILD_COLUMNS = [
+  'batch_id','raw_import_row_id','import_profile_id','source_row_number',
+  'source_row_checksum','source_modified_on','status','case_age','resolution_date',
+  'escalated_on','owner_raw','modified_by_raw','created_on','case_number',
+  'description_json','country_region','source_content_hash',
 ];
+const EMAIL_SOURCE_BATCH_STATUSES = [US_VISA_BATCH_STATUSES.COMPLETED,US_VISA_BATCH_STATUSES.COMPLETED_WITH_ERRORS];
+const emailEvidenceKey = '"(Do Not Modify) Case"';
+const emailJsonCase = alias => `LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(${alias}.row_json, '$.${emailEvidenceKey}'))))`;
+function emailFieldValue(col,value) {
+  return col==='description_json' && value != null && typeof value !== 'string'
+    ? JSON.stringify(value) : value ?? null;
+}
+async function loadSurvivingEmailSources(connection,caseIds,batchId) {
+  const found=new Map();
+  const hashes=caseIds.map(emailCaseIdentityHash);
+  const common=`SELECT r.id,r.batch_id,r.excel_row_number,r.row_json,b.import_profile_id
+    FROM ${pmsTables.usVisaRawImportRows} r
+    INNER JOIN ${pmsTables.usVisaImportBatches} b ON b.id=r.batch_id
+    WHERE r.batch_id<>? AND b.status IN (?,?) AND r.data_grain='EMAIL_CASE'
+    AND (r.validation_status IN ('PROCESSED','VALID','DUPLICATE')
+      OR (r.validation_status='WARNING' AND EXISTS (SELECT 1 FROM ${pmsTables.usVisaImportErrors} e
+        WHERE e.raw_row_id=r.id AND e.batch_id=r.batch_id AND e.error_code='EMAIL_CASE_STALE_VERSION')))`;
+  const [indexed]=await connection.query(`${common} AND r.row_identity_hash IN (${hashes.map(()=>'?').join(',')})`,
+    [batchId,...EMAIL_SOURCE_BATCH_STATUSES,...hashes]);
+  // Pre-identity-hash imports wrote NULL. Read them without modifying original
+  // JSON. Deploy the optional hash backfill before large historical deletions.
+  const [legacy]=await connection.query(`${common} AND (r.row_identity_hash IS NULL OR r.row_identity_hash='') AND ${emailJsonCase('r')} IN (${caseIds.map(()=>'?').join(',')})`,
+    [batchId,...EMAIL_SOURCE_BATCH_STATUSES,...caseIds]);
+  for(const row of [...indexed,...legacy])found.set(Number(row.id),row);
+  return [...found.values()];
+}
 
 async function deleteEmailBatchRows(connection, batchId) {
-  const versions = dbTable(PMS_DB_NAME, "us_visa_email_case_versions");
-  const metrics = dbTable(PMS_DB_NAME, "us_visa_email_import_metrics");
-  const cases = pmsTables.usVisaRawEmailCases;
-
-  // CRM cases are shared between successive uploads. Restore surviving source
-  // versions before removing this batch, otherwise its updates would persist.
-  const touched = `
-    SELECT email_case_id FROM ${versions} WHERE batch_id = ?
-    UNION SELECT id FROM ${cases} WHERE batch_id = ?`;
-  const [latestSurvivors] = await connection.query(`
-    SELECT v.id AS version_id,v.email_case_id, v.new_state_json
-    FROM ${versions} v
-    INNER JOIN (
-      SELECT MAX(id) AS id FROM ${versions}
-      WHERE batch_id <> ? AND email_case_id IN (${touched})
-      GROUP BY email_case_id
-    ) surviving ON surviving.id = v.id`, [batchId, batchId, batchId]);
-  const [firstSurvivors] = await connection.query(`
-    SELECT v.email_case_id, v.batch_id, v.raw_import_row_id,
-           b.import_profile_id, r.excel_row_number
-    FROM ${versions} v
-    INNER JOIN (
-      SELECT MIN(id) AS id FROM ${versions}
-      WHERE batch_id <> ? AND email_case_id IN (${touched})
-      GROUP BY email_case_id
-    ) surviving ON surviving.id = v.id
-    INNER JOIN ${pmsTables.usVisaImportBatches} b ON b.id = v.batch_id
-    LEFT JOIN ${pmsTables.usVisaRawImportRows} r ON r.id = v.raw_import_row_id`,
-    [batchId, batchId, batchId]);
-  const firstByCase = new Map(firstSurvivors.map((row) => [Number(row.email_case_id), row]));
-
-  for (const version of latestSurvivors) {
-    const state = typeof version.new_state_json === "string"
-      ? JSON.parse(version.new_state_json)
-      : version.new_state_json;
-    if (!state || typeof state !== "object") {
-      throw new Error("Unable to restore Email case from surviving import history.");
+  const versions=dbTable(PMS_DB_NAME,'us_visa_email_case_versions');
+  const metrics=dbTable(PMS_DB_NAME,'us_visa_email_import_metrics');
+  const cases=pmsTables.usVisaRawEmailCases;
+  const resolutions=pmsTables.usVisaEmployeeMappingResolutions;
+  // Lock affected canonical records for the entire rebuild and deletion.
+  const [touched]=await connection.query(`SELECT c.* FROM ${cases} c
+    WHERE c.batch_id=? OR EXISTS (SELECT 1 FROM ${versions} v WHERE v.email_case_id=c.id AND v.batch_id=?)
+    ORDER BY c.id FOR UPDATE`,[batchId,batchId]);
+  // Capture prior attribution before removing a mapping resolution that
+  // belongs exclusively to the deleted batch. A surviving resolution takes
+  // precedence; otherwise we revert that deleted manual mapping.
+  const [deletedMappings]=await connection.query(`SELECT canonical_record_id,previous_sibs_id,
+    previous_mapping_status,previous_mapping_method FROM ${resolutions}
+    WHERE batch_id=? AND canonical_domain='usVisaRawEmailCases' AND reversed_at IS NULL
+    ORDER BY id DESC`,[batchId]);
+  const priorMappings=new Map();
+  for(const m of deletedMappings) if(!priorMappings.has(Number(m.canonical_record_id)))
+    priorMappings.set(Number(m.canonical_record_id),m);
+  // Explicitly delete mapping references first (including restrictive FKs
+  // against email_version_id), without losing other batches' resolution data.
+  await connection.query(`DELETE FROM ${resolutions} WHERE batch_id=?`,[batchId]);
+  for(let offset=0;offset<touched.length;offset+=200) {
+    const page=touched.slice(offset,offset+200);
+    const sourceIds=page.map(c=>String(c.source_case_id).trim().toLowerCase());
+    const rows=await loadSurvivingEmailSources(connection,sourceIds,batchId);
+    const grouped=new Map(sourceIds.map(id=>[id,[]]));
+    for(const row of rows) {
+      // Source ID matching occurs on the validated raw row, not a free-text
+      // version snapshot or a mutable canonical origin.
+      const raw=typeof row.row_json==='string'?JSON.parse(row.row_json):row.row_json;
+      const sourceId=String(raw?.['(Do Not Modify) Case']??'').trim().toLowerCase();
+      if(grouped.has(sourceId))grouped.get(sourceId).push(row);
     }
-    const [[resolution]] = await connection.query(`SELECT resolved_sibs_id,resolved_mapping_status,resolved_mapping_method FROM ${pmsTables.usVisaEmployeeMappingResolutions} WHERE email_version_id=? AND reversed_at IS NULL`,[version.version_id]);
-    if(resolution) Object.assign(state,{modified_by_sibs_id:resolution.resolved_sibs_id,modified_by_mapping_status:resolution.resolved_mapping_status,modified_by_mapping_method:resolution.resolved_mapping_method});
-    const fields = EMAIL_STATE_COLUMNS.filter((column) => Object.hasOwn(state, column));
-    const origin = firstByCase.get(Number(version.email_case_id));
-    if (!origin) throw new Error("Email case has no surviving import origin.");
-    const setters = fields.map((column) => `\`${column}\` = ?`);
-    const values = fields.map((column) => state[column]);
-    // Reassign ownership only when this batch was the case's first upload.
-    setters.push("raw_import_row_id = IF(batch_id = ?, ?, raw_import_row_id)");
-    values.push(batchId, origin.raw_import_row_id);
-    setters.push("import_profile_id = IF(batch_id = ?, ?, import_profile_id)");
-    values.push(batchId, origin.import_profile_id);
-    if (origin.excel_row_number != null) {
-      setters.push("source_row_number = IF(batch_id = ?, ?, source_row_number)");
-      values.push(batchId, origin.excel_row_number);
+    for(const existing of page) {
+      const id=String(existing.source_case_id).trim().toLowerCase();
+      const surviving=grouped.get(id)??[];
+      const restored=reconstructEmailCaseFromSources(surviving,{sourceCaseId:id});
+      if(surviving.length&&!restored) {
+        const e=new Error('Surviving Email source evidence could not be validated. Deletion was rolled back.');
+        e.code='EMAIL_RECONSTRUCTION_INVALID_SOURCE';throw e;
+      }
+      if(!restored) {
+        const [[otherVersions]]=await connection.query(`SELECT COUNT(*) AS n FROM ${versions}
+          WHERE email_case_id=? AND batch_id<>?`,[existing.id,batchId]);
+        // A missing raw lookup is NOT evidence that another upload no longer
+        // owns the case. Fail closed rather than erasing unrelated data.
+        if(Number(existing.batch_id)!==Number(batchId) || Number(otherVersions?.n)>0) {
+          const e=new Error('Email case has surviving ownership or updates but source evidence could not be recovered.');
+          e.code='EMAIL_RECONSTRUCTION_EVIDENCE_MISSING';throw e;
+        }
+        // No source from another upload: the canonical case and every
+        // associated mapping event are exclusively attributable to deletion.
+        await connection.query(`DELETE FROM ${resolutions} WHERE canonical_domain='usVisaRawEmailCases' AND canonical_record_id=?`,[existing.id]);
+        await connection.query(`DELETE FROM ${versions} WHERE email_case_id=?`,[existing.id]);
+        await connection.query(`DELETE FROM ${cases} WHERE id=?`,[existing.id]);
+        continue;
+      }
+      // Modified By is an immutable CRM identity. Preserve a verified
+      // canonical employee mapping, except when a surviving resolution is
+      // explicitly available for this source checksum and timestamp.
+      const [[mapping]]=await connection.query(`SELECT resolved_sibs_id,resolved_mapping_status,resolved_mapping_method
+        FROM ${resolutions} WHERE canonical_domain='usVisaRawEmailCases' AND canonical_record_id=?
+        AND reversed_at IS NULL AND batch_id<>? AND email_checksum=?
+        ORDER BY id DESC LIMIT 1`,[existing.id,batchId,restored.source_row_checksum]);
+      const fields=[...EMAIL_REBUILD_COLUMNS];
+      const vals=fields.map(col=>emailFieldValue(col,restored[col]));
+      if(mapping) {
+        fields.push('modified_by_sibs_id','modified_by_mapping_status','modified_by_mapping_method');
+        vals.push(mapping.resolved_sibs_id,mapping.resolved_mapping_status,mapping.resolved_mapping_method);
+      } else if(priorMappings.has(Number(existing.id))) {
+        const p=priorMappings.get(Number(existing.id));
+        fields.push('modified_by_sibs_id','modified_by_mapping_status','modified_by_mapping_method');
+        vals.push(p.previous_sibs_id,p.previous_mapping_status,p.previous_mapping_method);
+      }
+      await connection.query(`UPDATE ${cases} SET ${fields.map(col=>`\`${col}\`=?`).join(',')} WHERE id=?`,[...vals,existing.id]);
     }
-    // MySQL evaluates single-table UPDATE assignments in order: change owner last.
-    setters.push("batch_id = IF(batch_id = ?, ?, batch_id)");
-    values.push(batchId, origin.batch_id);
-    await connection.query(
-      `UPDATE ${cases} SET ${setters.join(", ")} WHERE id = ?`,
-      [...values, version.email_case_id],
-    );
   }
-
-  // Remove history from this upload, then cases that have no other source batch.
-  await connection.query(`DELETE FROM ${versions} WHERE batch_id = ?`, [batchId]);
-  // Cases still owned by this batch have no surviving import version.
-  await connection.query(
-    `DELETE FROM ${versions} WHERE email_case_id IN (SELECT id FROM ${cases} WHERE batch_id = ?)`,
-    [batchId],
-  );
-  await connection.query(`DELETE FROM ${cases} WHERE batch_id = ?`, [batchId]);
-  await connection.query(`DELETE FROM ${metrics} WHERE batch_id = ?`, [batchId]);
+  // Other uploaded cases may still have a version from this batch even if
+  // the canonical origin was subsequently changed. Remove all such updates.
+  await connection.query(`DELETE FROM ${versions} WHERE batch_id=?`,[batchId]);
+  await connection.query(`DELETE FROM ${metrics} WHERE batch_id=?`,[batchId]);
 }
 
 export async function deleteBatchById(batchId, { isEmail = false, historyEntry = null } = {}) {

@@ -28,7 +28,7 @@ import { requireRole } from "../middleware/roleMiddleware.js";
 import { denyUnscopedManagementReport, requireVerifiedManagementScope } from "../middleware/usVisa/usVisaManagementScopeMiddleware.js";
 import { getUsVisaKpiTargetSettings, getUsVisaKpiTargetHistory, saveUsVisaKpiTarget } from "../controllers/usVisa/usVisaKpiTargetController.js";
 
-import { employeeKpiHandlers, requireEmployeeKpiAccess, requireEmployeeIncentiveAccess, requireScopedEmployeeKpiAccess, requireManagementOperationalAccess } from "../controllers/usVisa/employeeKpiController.js";
+import { employeeKpiHandlers, requireEmployeeKpiAccess, requireEmployeeKpiRefreshAccess, requireEmployeeIncentiveAccess, requireScopedEmployeeKpiAccess, requireManagementOperationalAccess } from "../controllers/usVisa/employeeKpiController.js";
 
 import { createManagementEodGuard } from "../middleware/usVisa/managementEodReportMiddleware.js";
 
@@ -45,7 +45,7 @@ router.get('/kpis/us-visa/employee-kpi/employees/:sibsId/daily-history', ...scop
 router.get('/kpis/us-visa/employee-kpi/employees/:sibsId', ...scopedEmployeeKpiAccess, employeeKpiHandlers.employee);
 router.get('/kpis/us-visa/employee-kpi/configuration', ...employeeKpiAccess, employeeKpiHandlers.configuration);
 router.get('/kpis/us-visa/employee-kpi/data-coverage', ...employeeKpiAccess, employeeKpiHandlers.coverage);
-router.post('/kpis/us-visa/employee-kpi/refresh', ...employeeKpiAccess, employeeKpiHandlers.refresh);
+router.post('/kpis/us-visa/employee-kpi/refresh', authMiddleware, requireEmployeeKpiRefreshAccess, employeeKpiHandlers.refresh);
 
 const requirePerformanceViewer = [
   authMiddleware,
