@@ -99,14 +99,31 @@ export function createEmployeeMappingResolver({db,tables:t,emailVersionsTable:ve
     for(let offset=0;offset<ids.length;offset+=500){const chunk=ids.slice(offset,offset+500);
       for(const d of domains){const c=cols(d);let rows;
         if(d.email){
-          rows=await query(conn,`SELECT m.id,v.raw_import_row_id,r.validation_status,v.id AS email_version_id,v.source_row_checksum AS email_checksum,v.source_modified_on,
-            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.modified_by_sibs_id')),'null') AS modified_by_sibs_id,
-            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.modified_by_mapping_status')),'null') AS modified_by_mapping_status,
-            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.modified_by_mapping_method')),'null') AS modified_by_mapping_method,
-            (m.source_row_checksum=v.source_row_checksum AND m.source_modified_on=v.source_modified_on) AS email_is_current,
-            m.modified_by_sibs_id AS current_sibs,m.modified_by_mapping_status AS current_status,m.modified_by_mapping_method AS current_method
-            FROM ${versions} v JOIN ${t[d.table]} m ON m.id=v.email_case_id JOIN ${t.usVisaRawImportRows} r ON r.id=v.raw_import_row_id AND r.batch_id=v.batch_id
-            WHERE v.batch_id=? AND v.raw_import_row_id IN (${qmarks(chunk.length)}) AND v.new_state_json IS NOT NULL FOR UPDATE`,[b.id,...chunk]);
+          // Email INSERTs have no version record under the compact-history
+          // architecture. Every accepted raw row still carries its CRM UUID
+          // and immutable Modified By identity for a safe mapping preview.
+          const sourceCase=`LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(r.row_json, '$."(Do Not Modify) Case"'))))`;
+          const checksum=`JSON_UNQUOTE(JSON_EXTRACT(r.row_json, '$."(Do Not Modify) Row Checksum"'))`;
+          const rawModified=`JSON_UNQUOTE(JSON_EXTRACT(r.row_json, '$."(Do Not Modify) Modified On"'))`;
+          const sourceDate=`COALESCE(v.source_modified_on,
+            STR_TO_DATE(REPLACE(LEFT(${rawModified},19),'T',' '),'%Y-%m-%d %H:%i:%s'),
+            STR_TO_DATE(${rawModified},'%m/%d/%Y %h:%i:%s %p'),
+            STR_TO_DATE(${rawModified},'%m/%d/%Y %H:%i:%s'))`;
+          const mapped=field=>`COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.attribution.${field}')),'null'),
+            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.${field}')),'null'),m.${field})`;
+          rows=await query(conn,`SELECT m.id,r.id AS raw_import_row_id,r.validation_status,
+            v.id AS email_version_id,COALESCE(v.source_row_checksum,${checksum}) AS email_checksum,
+            ${sourceDate} AS source_modified_on,
+            ${mapped('modified_by_sibs_id')} AS modified_by_sibs_id,
+            ${mapped('modified_by_mapping_status')} AS modified_by_mapping_status,
+            ${mapped('modified_by_mapping_method')} AS modified_by_mapping_method,
+            (m.source_row_checksum=COALESCE(v.source_row_checksum,${checksum})) AS email_is_current,
+            m.modified_by_sibs_id AS current_sibs,m.modified_by_mapping_status AS current_status,
+            m.modified_by_mapping_method AS current_method
+            FROM ${t.usVisaRawImportRows} r JOIN ${t[d.table]} m ON m.source_case_id=${sourceCase}
+            LEFT JOIN ${versions} v ON v.raw_import_row_id=r.id AND v.batch_id=r.batch_id
+            WHERE r.batch_id=? AND r.id IN (${qmarks(chunk.length)})
+            AND r.validation_status IN ('PROCESSED','VALID') FOR UPDATE`,[b.id,...chunk]);
         }else{
           const extras=[d.date,...(d.end?[d.end]:[]),...(d.deriveTask||d.preserveTask?['task_order_id']:[]),...(d.accepted?['ingestion_status']:[]),...(d.table==='usVisaRawAgentOccupancy'?['data_grain','report_date_from','report_date_to','source_task_order','source_system']:[])];
           rows=await query(conn,`SELECT m.id,m.raw_import_row_id,r.validation_status,${[c.id,c.status,c.method,...new Set(extras)].map(x=>'m.'+x).join(',')} FROM ${t[d.table]} m JOIN ${t.usVisaRawImportRows} r ON r.id=m.raw_import_row_id AND r.batch_id=m.batch_id WHERE m.batch_id=? AND m.import_profile_id=? AND m.raw_import_row_id IN (${qmarks(chunk.length)}) FOR UPDATE`,[b.id,b.import_profile_id,...chunk]);
@@ -179,7 +196,14 @@ export function createEmployeeMappingResolver({db,tables:t,emailVersionsTable:ve
       const domains=DOMAINS[b.report_type]||[];if(records.some(a=>!domains.some(d=>d.table===a.canonical_domain)))throw fail('Canonical domain changed.');
       await ensureTransactional(conn,records.map(a=>t[a.canonical_domain]));
       for(const a of records){const d=DOMAINS[b.report_type]?.find(x=>x.table===a.canonical_domain);if(!d)throw fail('Canonical domain changed.');const before={sibs:a.resolved_sibs_id,status:a.resolved_mapping_status,method:a.resolved_mapping_method,task:a.resolved_task_order},after={sibs:a.previous_sibs_id,status:a.previous_mapping_status,method:a.previous_mapping_method,task:a.previous_task_order};let row={id:a.canonical_record_id,batch_id:b.id,raw_import_row_id:a.raw_import_row_id,email_checksum:a.email_checksum};
-        if(d.email){const [current]=await query(conn,`SELECT m.id,(m.source_row_checksum=v.source_row_checksum AND m.source_modified_on=v.source_modified_on) AS email_is_current FROM ${versions} v JOIN ${t[d.table]} m ON m.id=v.email_case_id WHERE v.id=? AND v.batch_id=? AND m.id=? FOR UPDATE`,[a.email_version_id,b.id,row.id]);if(!current)throw fail('Email source version no longer exists.');row.email_is_current=current.email_is_current;}
+        if(d.email){
+          const [current]=await query(conn, a.email_version_id
+            ? `SELECT m.id,(m.source_row_checksum=v.source_row_checksum AND m.source_modified_on=v.source_modified_on) AS email_is_current FROM ${versions} v JOIN ${t[d.table]} m ON m.id=v.email_case_id WHERE v.id=? AND v.batch_id=? AND m.id=? FOR UPDATE`
+            : `SELECT m.id,(m.source_row_checksum=JSON_UNQUOTE(JSON_EXTRACT(r.row_json,'$."(Do Not Modify) Row Checksum"'))) AS email_is_current FROM ${t.usVisaRawImportRows} r JOIN ${t[d.table]} m ON m.source_case_id=LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(r.row_json,'$."(Do Not Modify) Case"')))) WHERE r.id=? AND r.batch_id=? AND m.id=? FOR UPDATE`,
+            [a.email_version_id??a.raw_import_row_id,b.id,row.id]);
+          if(current.length!==1)throw fail('Email source evidence no longer exists.');
+          row.email_is_current=current.email_is_current;
+        }
         await writeCanonical(conn,d,row,before,after);
       }
       await query(conn,`UPDATE ${audit} SET reversed_at=CURRENT_TIMESTAMP,reversed_by_sibs_id=? WHERE batch_id=? AND resolution_group_id=? AND reversed_at IS NULL`,[actor,b.id,group]);return {affectedRows:records.length};});}

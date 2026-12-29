@@ -4,6 +4,8 @@ import { pmsDb, pmsTables, kronosTables } from "../../../config/db.js";
 
 const TIME_ZONE = "+08:00";
 const ACCOUNT = "US VISA";
+const MAX_RANGE_DAYS = 31;
+const RANGE_ROW_CAP = 1000;
 const REPORT_LEVELS = Object.freeze({
   "CALL DETAILS": ["CALL_DETAILS", "CALL_REPORT", "CALL_EOD", "AGENT_LEVEL"],
   "SKILL STATISTICS": ["SKILL_STATISTICS"],
@@ -36,19 +38,16 @@ const TOOLS_BY_LEVEL = Object.freeze({
   "QUALITY AUDIT": ["Quality Audit"],
 });
 
-export function parseCalendarRequest(query = {}, { requireDay = false } = {}) {
-  const month = String(query.month || "");
-  const day = String(query.date || "");
-  const monthMatch = /^(\d{4})-(\d{2})$/.exec(month);
-  if (!monthMatch || Number(monthMatch[2]) < 1 || Number(monthMatch[2]) > 12 || Number(monthMatch[1]) < 2000 || Number(monthMatch[1]) > 2100) {
-    throw Object.assign(new Error("month must be in YYYY-MM format."), { status: 400 });
+function parseStrictYmd(value, fieldName) {
+  const text = String(value || "").trim();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(text) ? new Date(`${text}T12:00:00Z`) : null;
+  if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== text) {
+    throw Object.assign(new Error(`${fieldName} must be a valid date in YYYY-MM-DD format.`), { status: 400 });
   }
-  if (requireDay) {
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T12:00:00Z`) : null;
-    if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day || day.slice(0, 7) !== month) {
-      throw Object.assign(new Error("date must be a valid day within the selected month."), { status: 400 });
-    }
-  }
+  return { text, date };
+}
+
+function parseSharedCalendarFilters(query = {}) {
   const requestedLevel = String(query.level || "ALL").trim().toUpperCase();
   const level = ({
     "AGENT ACTIVITY - PRODUCTIVE BREAKS": "AGENT ACTIVITY & BREAKS",
@@ -70,25 +69,81 @@ export function parseCalendarRequest(query = {}, { requireDay = false } = {}) {
   }
   const rawSearch = String(query.search || "").trim().slice(0, 120);
   return {
-    month,
-    day,
     level,
     tool: canonicalTool || "ALL",
     search: rawSearch,
     account: String(query.account || "All Accounts").trim().toUpperCase(),
+  };
+}
+
+export function parseCalendarRequest(query = {}, { requireDay = false } = {}) {
+  const month = String(query.month || "");
+  const day = String(query.date || "");
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!monthMatch || Number(monthMatch[2]) < 1 || Number(monthMatch[2]) > 12 || Number(monthMatch[1]) < 2000 || Number(monthMatch[1]) > 2100) {
+    throw Object.assign(new Error("month must be in YYYY-MM format."), { status: 400 });
+  }
+  let hour = null;
+  if (requireDay) {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T12:00:00Z`) : null;
+    if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day || day.slice(0, 7) !== month) {
+      throw Object.assign(new Error("date must be a valid day within the selected month."), { status: 400 });
+    }
+    if (query.hour !== undefined && query.hour !== null && String(query.hour).trim() !== "") {
+      const rawHour = String(query.hour).trim();
+      const parsedHour = /^\d{1,2}$/.test(rawHour) ? Number(rawHour) : Number.NaN;
+      if (!Number.isInteger(parsedHour) || parsedHour < 0 || parsedHour > 23) {
+        throw Object.assign(new Error("hour must be an integer between 0 and 23."), { status: 400 });
+      }
+      hour = parsedHour;
+    }
+  }
+  const shared = parseSharedCalendarFilters(query);
+  return {
+    month,
+    day,
+    hour,
+    ...shared,
     page: Math.max(1, Math.min(100000, Number.parseInt(query.page, 10) || 1)),
     limit: Math.max(1, Math.min(100, Number.parseInt(query.limit, 10) || 20)),
   };
 }
 
-export function calendarWhere(filters, { daily = false } = {}) {
+export function parseCalendarRangeRequest(query = {}) {
+  const start = parseStrictYmd(query.startDate, "startDate");
+  const end = parseStrictYmd(query.endDate, "endDate");
+  if (start.date > end.date) {
+    throw Object.assign(new Error("startDate must be on or before endDate."), { status: 400 });
+  }
+  const spanDays = Math.floor((end.date - start.date) / 86_400_000) + 1;
+  if (spanDays > MAX_RANGE_DAYS) {
+    throw Object.assign(new Error(`Date range cannot exceed ${MAX_RANGE_DAYS} days.`), { status: 400 });
+  }
+  const shared = parseSharedCalendarFilters(query);
+  return {
+    startDate: start.text,
+    endDate: end.text,
+    ...shared,
+  };
+}
+
+export function calendarWhere(filters, { daily = false, range = false } = {}) {
   const params = [];
   const clauses = [];
-  const start = daily ? filters.day : `${filters.month}-01`;
-  const end = daily ? filters.day : `${filters.month}-${String(new Date(Date.UTC(Number(filters.month.slice(0, 4)), Number(filters.month.slice(5, 7)), 0)).getUTCDate()).padStart(2, "0")}`;
   // Import Repository is an upload-activity calendar, not reporting coverage.
-  clauses.push("b.created_at >= ? AND b.created_at < DATE_ADD(?, INTERVAL 1 DAY)");
-  params.push(start, end);
+  if (daily && filters.hour !== null && filters.hour !== undefined) {
+    clauses.push("b.created_at >= DATE_ADD(?, INTERVAL ? HOUR) AND b.created_at < DATE_ADD(?, INTERVAL ? HOUR)");
+    params.push(filters.day, filters.hour, filters.day, filters.hour + 1);
+  } else {
+    const start = range ? filters.startDate : daily ? filters.day : `${filters.month}-01`;
+    const end = range
+      ? filters.endDate
+      : daily
+      ? filters.day
+      : `${filters.month}-${String(new Date(Date.UTC(Number(filters.month.slice(0, 4)), Number(filters.month.slice(5, 7)), 0)).getUTCDate()).padStart(2, "0")}`;
+    clauses.push("b.created_at >= ? AND b.created_at < DATE_ADD(?, INTERVAL 1 DAY)");
+    params.push(start, end);
+  }
   if (filters.account !== "ALL ACCOUNTS" && filters.account !== ACCOUNT) {
     clauses.push("1 = 0");
   }
@@ -196,4 +251,41 @@ export async function getCalendarDay(filters) {
     LIMIT ? OFFSET ?
   `, [...params, filters.limit, offset]);
   return { batches, total: Number(countRow?.total) || 0 };
+}
+
+// Bounded upload-time range query for Day and Week hourly timeline views.
+// Includes ALL matching batch statuses so hourly cards reconcile with header totals.
+export async function getCalendarRange(filters) {
+  const { sql: where, params } = calendarWhere(filters, { range: true });
+  const [totalRows, rawBatches] = await Promise.all([
+    query(`
+      SELECT DATE_FORMAT(b.created_at, '%Y-%m-%d') AS date, COUNT(*) AS total
+      ${BATCH_JOIN}
+      WHERE ${where}
+      GROUP BY DATE_FORMAT(b.created_at, '%Y-%m-%d')
+      ORDER BY date ASC
+    `, params),
+    query(`
+      SELECT b.*, DATE_FORMAT(b.report_date_from, '%Y-%m-%d') AS report_date_from,
+        DATE_FORMAT(b.report_date_to, '%Y-%m-%d') AS report_date_to,
+        p.profile_code AS import_profile_code, p.profile_name AS import_profile_name,
+        COALESCE(e.gy_emp_fullname, u.gy_full_name) AS uploader_name,
+        COALESCE(e.gy_emp_code, u.gy_user_code, b.uploaded_by) AS uploader_emp_id
+      ${BATCH_JOIN}
+      LEFT JOIN ${kronosTables.user} u ON (u.gy_user_code = b.uploaded_by OR CAST(u.gy_user_id AS CHAR) = CAST(b.uploaded_by AS CHAR))
+      LEFT JOIN ${kronosTables.employee} e ON (e.gy_emp_code = b.uploaded_by OR e.gy_emp_code = u.gy_user_code OR CAST(e.gy_emp_id AS CHAR) = CAST(b.uploaded_by AS CHAR))
+      WHERE ${where}
+      ORDER BY b.created_at ASC, b.id ASC
+      LIMIT ?
+    `, [...params, RANGE_ROW_CAP + 1]),
+  ]);
+
+  const truncated = rawBatches.length > RANGE_ROW_CAP;
+  const batches = truncated ? rawBatches.slice(0, RANGE_ROW_CAP) : rawBatches;
+  const totalsByDate = {};
+  for (const row of totalRows) {
+    if (row.date) totalsByDate[row.date] = Number(row.total) || 0;
+  }
+
+  return { batches, totalsByDate, truncated };
 }

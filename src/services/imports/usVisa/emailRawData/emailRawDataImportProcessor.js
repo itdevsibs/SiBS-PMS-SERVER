@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {emailCaseIdentityHash} from "./emailCaseEvidence.js";
 import { normalizeEmailCountryFromOwner } from "../../../kpi/usVisa/email/emailCountryService.js";
 // Processes centralized US Visa Email Raw Data workbooks.
 import {
@@ -258,7 +259,7 @@ async function processChunk({
     excelRowNumber: row.excelRowNumber,
     dataGrain: "EMAIL_CASE",
     rowJson: row.rowJson,
-    rowIdentityHash: null,
+    rowIdentityHash: emailCaseIdentityHash(row.mappedRow.source_case_id),
     validationStatus: rawStatusForClassification(row.classification),
   })));
 

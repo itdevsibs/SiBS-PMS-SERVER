@@ -1,3 +1,4 @@
+import { bodReportRouteAllowed, isBodAuthorization } from "../services/auth/bodReportAccess.js";
 import { pmsDb, pmsTables } from "../config/db.js";
 
 // Maps role names to access values and checks route permissions.
@@ -71,6 +72,10 @@ export function requireRole(
 // Login tokens carry the server-issued interface list so this remains enforced
 // by the API rather than trusting the client-selected dashboard role.
 export async function requireFrontStepsAccess(req, res, next) {
+  if(isBodAuthorization(req.pmsAuthorization)) {
+    if(bodReportRouteAllowed(req.method,req.originalUrl)) return next();
+    return res.status(403).json({success:false,code:"BOD_REPORT_ONLY",message:"BOD access is limited to reporting."});
+  }
   const roleAccess = getUserAccessValue(req);
   const hasFrontStepsRole = [7, 11].includes(roleAccess);
   const interfaces = Array.isArray(req.user?.accessibleInterfaces)

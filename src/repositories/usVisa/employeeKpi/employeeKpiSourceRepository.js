@@ -74,25 +74,48 @@ export function createEmployeeKpiSourceRepository(conn, t, emailVersionsTable) {
         GROUP BY employee_uid,d.batch_id,d.source_date_basis${byDay?",DATE_FORMAT(d.production_date, '%Y-%m-%d')":""}`, [from,end,...(employeeIds??[])]);
     },
     async emails({from,end}) {
-      // Project only the attribution fields; do not return email descriptions or applicant data.
-      const project = (json) => ['source_case_id','source_modified_on','modified_by_sibs_id','modified_by_mapping_status'].map(k=>{
-        const raw=`NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.${json}, '$.${k}')), 'null')`;
-        return `${k==='modified_by_sibs_id'?`CASE WHEN mr.id IS NOT NULL THEN mr.resolved_sibs_id ELSE ${raw} END`:k==='modified_by_mapping_status'?`CASE WHEN mr.id IS NOT NULL THEN mr.resolved_mapping_status ELSE ${raw} END`:raw} AS ${k}`;
-      }).join(',');
-      const newJoin=`LEFT JOIN ${t.usVisaEmployeeMappingResolutions} mr ON mr.email_version_id=v.id AND mr.reversed_at IS NULL`;
-      const previousJoin=`LEFT JOIN ${t.usVisaEmployeeMappingResolutions} mr ON mr.id=(SELECT MAX(a.id) FROM ${t.usVisaEmployeeMappingResolutions} a WHERE a.canonical_domain='usVisaRawEmailCases' AND a.canonical_record_id=v.email_case_id AND a.reversed_at IS NULL AND a.email_checksum=NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_row_checksum')),'null') AND a.email_source_modified_on=NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_modified_on')),'null'))`;
-      const current = await query(`SELECT e.source_case_id,e.source_modified_on,e.modified_by_sibs_id,e.modified_by_mapping_status,e.batch_id
-        FROM ${t.usVisaRawEmailCases} e JOIN ${t.usVisaImportBatches} b ON b.id=e.batch_id
+      // Each CRM case has one canonical row. Historical observations come
+      // from its original surviving raw evidence and accepted UPDATE events;
+      // full previous/new snapshots are no longer written or required.
+      const sourceModified=`JSON_UNQUOTE(JSON_EXTRACT(r.row_json,'$."(Do Not Modify) Modified On"'))`;
+      const rawModified=`COALESCE(
+        STR_TO_DATE(REPLACE(LEFT(${sourceModified},19),'T',' '),'%Y-%m-%d %H:%i:%s'),
+        STR_TO_DATE(${sourceModified},'%m/%d/%Y %h:%i:%s %p'),
+        STR_TO_DATE(${sourceModified},'%m/%d/%Y %H:%i:%s'))`;
+      const jsonField=(field)=>`COALESCE(
+        NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.attribution.${field}')),'null'),
+        NULLIF(JSON_UNQUOTE(JSON_EXTRACT(v.new_state_json,'$.${field}')),'null'),e.${field})`;
+      const current=await query(`SELECT e.source_case_id,e.source_modified_on,e.modified_by_sibs_id,
+        e.modified_by_mapping_status,e.batch_id FROM ${t.usVisaRawEmailCases} e
+        JOIN ${t.usVisaImportBatches} b ON b.id=e.batch_id
         WHERE ${completed} AND e.source_modified_on>=? AND e.source_modified_on<?`,[from,end]);
-      const observed = await query(`SELECT ${project('new_state_json')},v.batch_id FROM ${emailVersionsTable} v JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id ${newJoin}
-        WHERE ${completed} AND v.new_state_json IS NOT NULL AND v.source_modified_on>=? AND v.source_modified_on<?
+      const observed=await query(`SELECT e.source_case_id,${rawModified} AS source_modified_on,
+        COALESCE(mr.resolved_sibs_id,e.modified_by_sibs_id) AS modified_by_sibs_id,
+        COALESCE(mr.resolved_mapping_status,e.modified_by_mapping_status) AS modified_by_mapping_status,
+        r.batch_id
+        FROM ${t.usVisaRawEmailCases} e
+        JOIN ${t.usVisaRawImportRows} r ON r.id=e.raw_import_row_id AND r.batch_id=e.batch_id
+        JOIN ${t.usVisaImportBatches} b ON b.id=r.batch_id
+        LEFT JOIN ${t.usVisaEmployeeMappingResolutions} mr ON mr.batch_id=r.batch_id
+          AND mr.raw_import_row_id=r.id AND mr.reversed_at IS NULL
+          AND mr.canonical_domain='usVisaRawEmailCases' AND mr.email_version_id IS NULL
+        WHERE ${completed} AND r.validation_status IN ('PROCESSED','VALID','DUPLICATE')
+          AND ${rawModified}>=? AND ${rawModified}<?
         UNION ALL
-        SELECT ${project('previous_state_json')},v.batch_id FROM ${emailVersionsTable} v JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id ${previousJoin}
-        WHERE ${completed} AND v.previous_state_json IS NOT NULL AND v.source_modified_on>=?
-        AND LEFT(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_modified_on')),10)>=?
-        AND LEFT(JSON_UNQUOTE(JSON_EXTRACT(v.previous_state_json,'$.source_modified_on')),10)<?`,[from,end,from,from,end]);
+        SELECT v.source_case_id,v.source_modified_on,
+          COALESCE(mr.resolved_sibs_id,${jsonField('modified_by_sibs_id')}) AS modified_by_sibs_id,
+          COALESCE(mr.resolved_mapping_status,${jsonField('modified_by_mapping_status')}) AS modified_by_mapping_status,
+          v.batch_id
+        FROM ${emailVersionsTable} v
+        JOIN ${t.usVisaRawEmailCases} e ON e.id=v.email_case_id
+        JOIN ${t.usVisaImportBatches} b ON b.id=v.batch_id
+        LEFT JOIN ${t.usVisaEmployeeMappingResolutions} mr ON mr.email_version_id=v.id
+          AND mr.reversed_at IS NULL AND mr.canonical_domain='usVisaRawEmailCases'
+        WHERE ${completed} AND v.new_state_json IS NOT NULL
+          AND v.source_modified_on>=? AND v.source_modified_on<?`,[from,end,from,end]);
       return {current,observed};
     },
+
     async chats({from,end,employeeIds,byDay=false}) {
       return query(`SELECT ${uid('c.sibs_id')} AS employee_uid,c.id,c.batch_id,c.source_system,c.source_chat_id,${byDay?"DATE_FORMAT(c.production_date, '%Y-%m-%d') AS production_date,":""}c.duration_seconds,c.start_at,c.end_at,c.adjusted_chat_seconds
         FROM ${t.usVisaRawChats} c JOIN ${t.usVisaImportBatches} b ON b.id=c.batch_id
